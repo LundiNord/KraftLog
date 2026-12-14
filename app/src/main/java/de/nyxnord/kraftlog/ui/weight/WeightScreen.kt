@@ -2,6 +2,8 @@ package de.nyxnord.kraftlog.ui.weight
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,11 +21,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -32,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
@@ -41,18 +47,23 @@ import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -80,10 +91,51 @@ fun WeightScreen(app: KraftLogApplication) {
     val entries by vm.entries.collectAsState()  // sorted DESC by date
     val chronological = remember(entries) { entries.sortedBy { it.date } }
 
+    val weightOnlyMode by app.appPreferences.weightOnlyMode.collectAsState()
+
     var showDialog by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Body Weight") }) },
+        topBar = {
+            TopAppBar(
+                title = { Text("Body Weight") },
+                actions = {
+                    Box {
+                        IconButton(onClick = { showMenu = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                        }
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text("Weight-only mode")
+                                        Text(
+                                            "Hide workouts, routines and history",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                trailingIcon = {
+                                    Switch(
+                                        checked = weightOnlyMode,
+                                        onCheckedChange = {
+                                            app.setWeightOnlyMode(it)
+                                            showMenu = false
+                                        }
+                                    )
+                                },
+                                onClick = {
+                                    app.setWeightOnlyMode(!weightOnlyMode)
+                                    showMenu = false
+                                }
+                            )
+                        }
+                    }
+                }
+            )
+        },
         floatingActionButton = {
             FloatingActionButton(onClick = { showDialog = true }) {
                 Icon(Icons.Default.Add, contentDescription = "Add entry")
@@ -318,7 +370,10 @@ private fun WeightChart(entries: List<BodyWeightEntry>) {
     val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f)
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
     val surfaceColor = MaterialTheme.colorScheme.surface
+    val tooltipBg = MaterialTheme.colorScheme.inverseSurface
+    val tooltipFg = MaterialTheme.colorScheme.inverseOnSurface
     val labelStyle = MaterialTheme.typography.labelSmall
+    val tooltipValueStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
 
     val minW = entries.minOf { it.weightKg }
     val maxW = entries.maxOf { it.weightKg }
@@ -328,14 +383,38 @@ private fun WeightChart(entries: List<BodyWeightEntry>) {
     val yMax = maxW + pad
     val n = entries.size
 
+    // Index of the point the user tapped (or is dragging over); -1 = none.
+    var selected by remember(entries) { mutableIntStateOf(-1) }
+
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
             .height(200.dp)
             .padding(horizontal = 16.dp)
+            .pointerInput(entries) {
+                val left = ChartLeftPad.toPx()
+                val right = ChartRightPad.toPx()
+                detectTapGestures { offset ->
+                    val idx = nearestPointIndex(offset.x, size.width.toFloat(), left, right, n)
+                    // Tapping the selected point again hides the value.
+                    selected = if (idx == selected) -1 else idx
+                }
+            }
+            .pointerInput(entries) {
+                val left = ChartLeftPad.toPx()
+                val right = ChartRightPad.toPx()
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        selected = nearestPointIndex(offset.x, size.width.toFloat(), left, right, n)
+                    }
+                ) { change, _ ->
+                    change.consume()
+                    selected = nearestPointIndex(change.position.x, size.width.toFloat(), left, right, n)
+                }
+            }
     ) {
-        val leftPad = 44.dp.toPx()
-        val rightPad = 8.dp.toPx()
+        val leftPad = ChartLeftPad.toPx()
+        val rightPad = ChartRightPad.toPx()
         val topPad = 8.dp.toPx()
         val bottomPad = 24.dp.toPx()
 
@@ -407,19 +486,11 @@ private fun WeightChart(entries: List<BodyWeightEntry>) {
         )
 
         // Dots (skip individual dots when there are many entries to avoid clutter)
-        if (n <= 30) {
-            entries.forEachIndexed { i, e ->
-                val center = Offset(xOf(i), yOf(e.weightKg))
-                drawCircle(color = primaryColor, radius = 4.dp.toPx(), center = center)
-                drawCircle(color = surfaceColor, radius = 2.dp.toPx(), center = center)
-            }
-        } else {
-            // Only draw first and last dots
-            listOf(0, n - 1).forEach { i ->
-                val center = Offset(xOf(i), yOf(entries[i].weightKg))
-                drawCircle(color = primaryColor, radius = 4.dp.toPx(), center = center)
-                drawCircle(color = surfaceColor, radius = 2.dp.toPx(), center = center)
-            }
+        val dotIndices = if (n <= 30) (0 until n).toList() else listOf(0, n - 1)
+        dotIndices.forEach { i ->
+            val center = Offset(xOf(i), yOf(entries[i].weightKg))
+            drawCircle(color = primaryColor, radius = 4.dp.toPx(), center = center)
+            drawCircle(color = surfaceColor, radius = 2.dp.toPx(), center = center)
         }
 
         // X-axis date labels (first / last)
@@ -428,7 +499,77 @@ private fun WeightChart(entries: List<BodyWeightEntry>) {
         val lastLabel = textMeasurer.measure(dateFormat.format(Date(entries.last().date)), labelStyle)
         drawText(firstLabel, color = labelColor, topLeft = Offset(xOf(0), xLabelY))
         drawText(lastLabel, color = labelColor, topLeft = Offset(xOf(n - 1) - lastLabel.size.width, xLabelY))
+
+        // Selected point: guide line, highlighted dot and a value tooltip
+        if (selected in 0 until n) {
+            val entry = entries[selected]
+            val px = xOf(selected)
+            val py = yOf(entry.weightKg)
+
+            drawLine(
+                color = labelColor.copy(alpha = 0.6f),
+                start = Offset(px, topPad),
+                end = Offset(px, topPad + chartH),
+                strokeWidth = 1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
+            )
+            drawCircle(color = primaryColor, radius = 6.dp.toPx(), center = Offset(px, py))
+            drawCircle(color = surfaceColor, radius = 3.dp.toPx(), center = Offset(px, py))
+
+            val valueText = textMeasurer.measure("${formatKg(entry.weightKg)} kg", tooltipValueStyle)
+            val dateText = textMeasurer.measure(
+                "${dateFormat.format(Date(entry.date))}, ${timeFormat.format(Date(entry.date))}",
+                labelStyle
+            )
+            val hPad = 8.dp.toPx()
+            val vPad = 4.dp.toPx()
+            val boxW = maxOf(valueText.size.width, dateText.size.width) + hPad * 2
+            val boxH = valueText.size.height + dateText.size.height + vPad * 2
+            val gap = 10.dp.toPx()
+
+            // Place above the point if there is room, otherwise below; keep inside the chart.
+            val boxX = (px - boxW / 2f).coerceIn(0f, (size.width - boxW).coerceAtLeast(0f))
+            val boxY = if (py - gap - boxH >= 0f) py - gap - boxH
+            else (py + gap).coerceAtMost((size.height - boxH).coerceAtLeast(0f))
+
+            drawRoundRect(
+                color = tooltipBg,
+                topLeft = Offset(boxX, boxY),
+                size = Size(boxW, boxH),
+                cornerRadius = CornerRadius(6.dp.toPx())
+            )
+            drawText(
+                valueText,
+                color = tooltipFg,
+                topLeft = Offset(boxX + (boxW - valueText.size.width) / 2f, boxY + vPad)
+            )
+            drawText(
+                dateText,
+                color = tooltipFg,
+                topLeft = Offset(
+                    boxX + (boxW - dateText.size.width) / 2f,
+                    boxY + vPad + valueText.size.height
+                )
+            )
+        }
     }
+}
+
+private val ChartLeftPad = 44.dp
+private val ChartRightPad = 8.dp
+
+/**
+ * Returns the index of the chart point closest to horizontal position [x], given a chart
+ * of [width] whose plot area is inset by [leftPad] and [rightPad], with [count] evenly
+ * spaced points. Returns -1 when there are no points.
+ */
+internal fun nearestPointIndex(x: Float, width: Float, leftPad: Float, rightPad: Float, count: Int): Int {
+    if (count <= 0) return -1
+    if (count == 1) return 0
+    val plotW = width - leftPad - rightPad
+    if (plotW <= 0f) return 0
+    val fraction = ((x - leftPad) / plotW).coerceIn(0f, 1f)
+    return Math.round(fraction * (count - 1))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

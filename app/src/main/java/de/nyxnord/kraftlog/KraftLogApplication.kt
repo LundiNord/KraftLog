@@ -3,6 +3,7 @@ package de.nyxnord.kraftlog
 import android.app.Application
 import androidx.glance.appwidget.updateAll
 import de.nyxnord.kraftlog.data.local.KraftLogDatabase
+import de.nyxnord.kraftlog.data.preferences.AppPreferences
 import de.nyxnord.kraftlog.data.preferences.ReminderPreferences
 import de.nyxnord.kraftlog.data.repository.AlternativeWorkoutRepository
 import de.nyxnord.kraftlog.data.repository.BodyWeightRepository
@@ -25,10 +26,24 @@ class KraftLogApplication : Application() {
     val alternativeWorkoutRepository by lazy { AlternativeWorkoutRepository(database.alternativeWorkoutDao()) }
     val bodyWeightRepository by lazy { BodyWeightRepository(database.bodyWeightDao()) }
     val reminderPreferences by lazy { ReminderPreferences(this) }
+    val appPreferences by lazy { AppPreferences(this) }
 
     override fun onCreate() {
         super.onCreate()
-        if (reminderPreferences.enabled) {
+        if (reminderPreferences.enabled && !appPreferences.weightOnlyMode.value) {
+            ReminderScheduler.schedule(this)
+        }
+    }
+
+    /**
+     * Switches weight-only mode. Workout reminders are paused while it is on and
+     * restored (if the user had them enabled) when it is turned off again.
+     */
+    fun setWeightOnlyMode(enabled: Boolean) {
+        appPreferences.setWeightOnlyMode(enabled)
+        if (enabled) {
+            ReminderScheduler.cancel(this)
+        } else if (reminderPreferences.enabled) {
             ReminderScheduler.schedule(this)
         }
     }
