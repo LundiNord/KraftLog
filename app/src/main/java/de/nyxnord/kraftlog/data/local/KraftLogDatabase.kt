@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
     entities = [Exercise::class, Routine::class, RoutineExercise::class, WorkoutSession::class, WorkoutSet::class,
                 RunningEntry::class, BoulderingRoute::class, BodyWeightEntry::class],
     version = 5,
-    exportSchema = false
+    exportSchema = true
 )
 @TypeConverters(Converters::class)
 abstract class KraftLogDatabase : RoomDatabase() {
@@ -45,7 +45,7 @@ abstract class KraftLogDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: KraftLogDatabase? = null
 
-        private val MIGRATION_1_2 = object : Migration(1, 2) {
+        internal val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(database: SupportSQLiteDatabase) {
                 database.execSQL(
                     "ALTER TABLE routine_exercises ADD COLUMN targetWeightsPerSet TEXT NOT NULL DEFAULT ''"
@@ -53,7 +53,7 @@ abstract class KraftLogDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATION_2_3 = object : Migration(2, 3) {
+        internal val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(database: SupportSQLiteDatabase) {
                 database.execSQL(
                     "ALTER TABLE routine_exercises ADD COLUMN targetRepsPerSet TEXT NOT NULL DEFAULT ''"
@@ -61,7 +61,7 @@ abstract class KraftLogDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATION_4_5 = object : Migration(4, 5) {
+        internal val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(database: SupportSQLiteDatabase) {
                 database.execSQL("""
                     CREATE TABLE IF NOT EXISTS body_weight_entries (
@@ -73,7 +73,7 @@ abstract class KraftLogDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATION_3_4 = object : Migration(3, 4) {
+        internal val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(database: SupportSQLiteDatabase) {
                 database.execSQL(
                     "ALTER TABLE workout_sessions ADD COLUMN sessionType TEXT NOT NULL DEFAULT 'STRENGTH'"
@@ -103,17 +103,24 @@ abstract class KraftLogDatabase : RoomDatabase() {
 
         fun getInstance(context: Context): KraftLogDatabase {
             return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    KraftLogDatabase::class.java,
-                    "kraftlog.db"
-                )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
-                    .addCallback(SeedCallback())
+                INSTANCE ?: builder(context.applicationContext, DATABASE_NAME)
                     .build()
                     .also { INSTANCE = it }
             }
         }
+
+        internal const val DATABASE_NAME = "kraftlog.db"
+
+        // Every upgrade path a released install can take. Never add
+        // fallbackToDestructiveMigration(): a missing step must fail loudly, not wipe data.
+        internal val ALL_MIGRATIONS: Array<Migration>
+            get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+
+        /** The production builder; tests open legacy databases through it too. */
+        internal fun builder(context: Context, name: String): Builder<KraftLogDatabase> =
+            Room.databaseBuilder(context, KraftLogDatabase::class.java, name)
+                .addMigrations(*ALL_MIGRATIONS)
+                .addCallback(SeedCallback())
     }
 
     // Seeds the default exercises and routines once, when the database file is first

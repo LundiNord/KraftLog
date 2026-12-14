@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import de.nyxnord.kraftlog.data.local.entity.BodyWeightEntry
 import de.nyxnord.kraftlog.data.repository.BodyWeightRepository
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -25,6 +26,11 @@ class WeightViewModel(private val repo: BodyWeightRepository) : ViewModel() {
     fun deleteEntry(entry: BodyWeightEntry) {
         viewModelScope.launch { repo.delete(entry) }
     }
+
+    /** Reads the current entries from the database, not the possibly not-yet-collected UI state. */
+    suspend fun exportJson(): String = WeightExport.toJson(repo.entries.first())
+
+    suspend fun exportCsv(): String = WeightExport.toCsv(repo.entries.first())
 
     companion object {
         fun factory(repo: BodyWeightRepository) = object : ViewModelProvider.Factory {

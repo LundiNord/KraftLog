@@ -1,5 +1,7 @@
 package de.nyxnord.kraftlog.ui.weight
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -7,6 +9,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,8 +24,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.DatePicker
@@ -50,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +70,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -72,6 +79,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.nyxnord.kraftlog.KraftLogApplication
 import de.nyxnord.kraftlog.data.local.entity.BodyWeightEntry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -81,6 +91,22 @@ import kotlin.math.abs
 
 private val dateFormat = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
 private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+
+private val MenuItemPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+
+/** Two-line menu label: title plus a single-line hint. */
+@Composable
+private fun MenuLabel(title: String, subtitle: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,6 +121,33 @@ fun WeightScreen(app: KraftLogApplication) {
 
     var showDialog by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    var exportFailed by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    fun exportLauncherFor(produce: suspend () -> String) = { uri: android.net.Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val ok = runCatching {
+                    val text = produce()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+                            ?: error("cannot open output")
+                    }
+                }.isSuccess
+                if (!ok) exportFailed = true
+            }
+        }
+    }
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+        exportLauncherFor { vm.exportJson() }
+    )
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv"),
+        exportLauncherFor { vm.exportCsv() }
+    )
 
     Scaffold(
         topBar = {
@@ -105,31 +158,48 @@ fun WeightScreen(app: KraftLogApplication) {
                         IconButton(onClick = { showMenu = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "More options")
                         }
-                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                        DropdownMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false },
+                            modifier = Modifier.width(300.dp)
+                        ) {
                             DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text("Weight-only mode")
-                                        Text(
-                                            "Hide workouts, routines and history",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                },
+                                text = { MenuLabel("Weight-only mode", "Hide workouts and history") },
+                                leadingIcon = { Icon(Icons.Default.VisibilityOff, contentDescription = null) },
                                 trailingIcon = {
                                     Switch(
                                         checked = weightOnlyMode,
                                         onCheckedChange = {
                                             app.setWeightOnlyMode(it)
                                             showMenu = false
-                                        }
+                                        },
+                                        modifier = Modifier.padding(start = 12.dp)
                                     )
                                 },
                                 onClick = {
                                     app.setWeightOnlyMode(!weightOnlyMode)
                                     showMenu = false
-                                }
+                                },
+                                contentPadding = MenuItemPadding
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                            DropdownMenuItem(
+                                text = { MenuLabel("Export as CSV", "For spreadsheets") },
+                                leadingIcon = { Icon(Icons.Default.FileUpload, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    exportCsvLauncher.launch("kraftlog_weight.csv")
+                                },
+                                contentPadding = MenuItemPadding
+                            )
+                            DropdownMenuItem(
+                                text = { MenuLabel("Export as JSON", "For KraftLog Nextcloud") },
+                                leadingIcon = { Icon(Icons.Default.FileUpload, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    exportJsonLauncher.launch("kraftlog_weight.json")
+                                },
+                                contentPadding = MenuItemPadding
                             )
                         }
                     }
@@ -164,6 +234,17 @@ fun WeightScreen(app: KraftLogApplication) {
                 modifier = Modifier.padding(innerPadding)
             )
         }
+    }
+
+    if (exportFailed) {
+        AlertDialog(
+            onDismissRequest = { exportFailed = false },
+            title = { Text("Export Failed") },
+            text = { Text("The weight data could not be written to the selected file.") },
+            confirmButton = {
+                TextButton(onClick = { exportFailed = false }) { Text("OK") }
+            }
+        )
     }
 
     if (showDialog) {
