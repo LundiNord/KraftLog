@@ -18,6 +18,7 @@ import de.nyxnord.kraftlog.ui.navigation.KraftLogNavHost
 import de.nyxnord.kraftlog.ui.navigation.TopLevelDestination
 import de.nyxnord.kraftlog.ui.navigation.navigateToTopLevel
 import de.nyxnord.kraftlog.ui.theme.KraftLogTheme
+import de.nyxnord.kraftlog.ui.weight.WeightScreen
 import de.nyxnord.kraftlog.widget.EXTRA_START_ROUTINE_ID
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -61,6 +62,18 @@ fun KraftLogApp(
     widgetRoutineId: Long = Long.MIN_VALUE,
     onWidgetNavigated: () -> Unit = {}
 ) {
+    val weightOnlyMode by app.appPreferences.weightOnlyMode.collectAsState()
+
+    if (weightOnlyMode) {
+        // Weight-only mode: no workout features, no navigation bar.
+        LaunchedEffect(widgetRoutineId) {
+            // A widget tap would start a workout, which this mode hides; drop it.
+            if (widgetRoutineId != Long.MIN_VALUE) onWidgetNavigated()
+        }
+        WeightScreen(app = app)
+        return
+    }
+
     val navController = rememberNavController()
     val currentEntry by navController.currentBackStackEntryAsState()
 
