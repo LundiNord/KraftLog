@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +27,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.DatePicker
@@ -90,6 +92,22 @@ import kotlin.math.abs
 private val dateFormat = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
 private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
 
+private val MenuItemPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+
+/** Two-line menu label: title plus a single-line hint. */
+@Composable
+private fun MenuLabel(title: String, subtitle: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        Text(
+            subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WeightScreen(app: KraftLogApplication) {
@@ -140,57 +158,48 @@ fun WeightScreen(app: KraftLogApplication) {
                         IconButton(onClick = { showMenu = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "More options")
                         }
-                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                        DropdownMenu(
+                            expanded = showMenu,
+                            onDismissRequest = { showMenu = false },
+                            modifier = Modifier.width(300.dp)
+                        ) {
                             DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text("Weight-only mode")
-                                        Text(
-                                            "Hide workouts, routines and history",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                },
+                                text = { MenuLabel("Weight-only mode", "Hide workouts and history") },
+                                leadingIcon = { Icon(Icons.Default.VisibilityOff, contentDescription = null) },
                                 trailingIcon = {
                                     Switch(
                                         checked = weightOnlyMode,
                                         onCheckedChange = {
                                             app.setWeightOnlyMode(it)
                                             showMenu = false
-                                        }
+                                        },
+                                        modifier = Modifier.padding(start = 12.dp)
                                     )
                                 },
                                 onClick = {
                                     app.setWeightOnlyMode(!weightOnlyMode)
                                     showMenu = false
-                                }
+                                },
+                                contentPadding = MenuItemPadding
                             )
-                            HorizontalDivider()
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                             DropdownMenuItem(
-                                text = { Text("Export as CSV") },
+                                text = { MenuLabel("Export as CSV", "For spreadsheets") },
                                 leadingIcon = { Icon(Icons.Default.FileUpload, contentDescription = null) },
                                 onClick = {
                                     showMenu = false
                                     exportCsvLauncher.launch("kraftlog_weight.csv")
-                                }
+                                },
+                                contentPadding = MenuItemPadding
                             )
                             DropdownMenuItem(
-                                text = {
-                                    Column {
-                                        Text("Export as JSON")
-                                        Text(
-                                            "Can be imported into KraftLog for Nextcloud",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                },
+                                text = { MenuLabel("Export as JSON", "For KraftLog Nextcloud") },
                                 leadingIcon = { Icon(Icons.Default.FileUpload, contentDescription = null) },
                                 onClick = {
                                     showMenu = false
                                     exportJsonLauncher.launch("kraftlog_weight.json")
-                                }
+                                },
+                                contentPadding = MenuItemPadding
                             )
                         }
                     }
