@@ -103,7 +103,7 @@ abstract class KraftLogDatabase : RoomDatabase() {
 
         fun getInstance(context: Context): KraftLogDatabase {
             return INSTANCE ?: synchronized(this) {
-                Room.databaseBuilder(
+                INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     KraftLogDatabase::class.java,
                     "kraftlog.db"
@@ -116,9 +116,11 @@ abstract class KraftLogDatabase : RoomDatabase() {
         }
     }
 
+    // Seeds the default exercises and routines once, when the database file is first
+    // created. Seeding on every open would bring back defaults the user deleted or renamed.
     private class SeedCallback : Callback() {
-        override fun onOpen(db: SupportSQLiteDatabase) {
-            super.onOpen(db)
+        override fun onCreate(db: SupportSQLiteDatabase) {
+            super.onCreate(db)
             INSTANCE?.let { database ->
                 CoroutineScope(Dispatchers.IO).launch {
                     seedExercises(database.exerciseDao())

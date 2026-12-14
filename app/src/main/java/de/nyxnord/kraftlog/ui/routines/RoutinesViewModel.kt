@@ -66,6 +66,7 @@ class RoutinesViewModel(private val routineRepo: RoutineRepository) : ViewModel(
                 if (re.targetWeightKg != null) put("targetWeightKg", re.targetWeightKg.toDouble())
                 else put("targetWeightKg", JSONObject.NULL)
                 put("targetWeightsPerSet", re.targetWeightsPerSet)
+                put("targetRepsPerSet", re.targetRepsPerSet)
                 put("restSeconds", re.restSeconds)
                 put("notes", re.notes)
             })
@@ -108,6 +109,7 @@ class RoutinesViewModel(private val routineRepo: RoutineRepository) : ViewModel(
                     targetWeightKg = if (ex.isNull("targetWeightKg")) null
                                      else ex.optDouble("targetWeightKg", 0.0).toFloat().takeIf { !it.isNaN() },
                     targetWeightsPerSet = ex.optString("targetWeightsPerSet", ""),
+                    targetRepsPerSet = ex.optString("targetRepsPerSet", ""),
                     restSeconds = ex.optInt("restSeconds", 90),
                     notes = ex.optString("notes", "")
                 )

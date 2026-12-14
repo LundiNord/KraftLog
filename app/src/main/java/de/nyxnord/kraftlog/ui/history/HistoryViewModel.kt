@@ -186,90 +186,118 @@ class HistoryViewModel(
         }.toString(2)
     }
 
+    private class ImportedSession(
+        val session: WorkoutSession,
+        val sets: List<WorkoutSet>,
+        val runningEntry: RunningEntry?,
+        val routes: List<BoulderingRoute>
+    )
+
+    /**
+     * Imports finished sessions from an export file.
+     *
+     * The whole file is parsed before anything is written, so a malformed file imports
+     * nothing. If a write fails, the session being written is removed again, so no
+     * half-imported session is left behind (which a retry would then skip by start time).
+     * Exercises are matched by name, because exercise ids differ between installs.
+     */
     suspend fun importHistoryFromJson(json: String): Boolean {
-        return try {
-            val obj = JSONObject(json)
-            val sessionsArray = obj.getJSONArray("sessions")
-            val existingTimestamps = workoutRepo.getFinishedSessionsList().map { it.startedAt }.toSet()
-            for (i in 0 until sessionsArray.length()) {
-                val sessionObj = sessionsArray.getJSONObject(i)
-                val startedAt = sessionObj.getLong("startedAt")
-                if (startedAt in existingTimestamps) continue
-                val sessionType = sessionObj.optString("sessionType", SessionType.STRENGTH.name)
-                val newSessionId = workoutRepo.insertSession(
-                    WorkoutSession(
-                        name = sessionObj.getString("name"),
-                        startedAt = startedAt,
-                        finishedAt = sessionObj.optLong("finishedAt", startedAt),
-                        notes = sessionObj.optString("notes", ""),
-                        sessionType = sessionType
+        val parsed = try {
+            parseHistoryJson(json)
+        } catch (e: Exception) {
+            return false
+        }
+        val existingTimestamps = workoutRepo.getFinishedSessionsList().map { it.startedAt }.toSet()
+        for (item in parsed) {
+            if (item.session.startedAt in existingTimestamps) continue
+            var newSessionId: Long? = null
+            try {
+                val sessionId = workoutRepo.insertSession(item.session)
+                newSessionId = sessionId
+                for (set in item.sets) {
+                    val exercise = exerciseRepo.getByName(set.exerciseName) ?: run {
+                        val newId = exerciseRepo.insertExercise(
+                            Exercise(
+                                name = set.exerciseName,
+                                category = ExerciseCategory.STRENGTH,
+                                primaryMuscles = emptyList(),
+                                isCustom = true
+                            )
+                        )
+                        exerciseRepo.getExerciseById(newId)
+                            ?: error("Could not create exercise ${set.exerciseName}")
+                    }
+                    workoutRepo.insertSet(
+                        set.copy(sessionId = sessionId, exerciseId = exercise.id, exerciseName = exercise.name)
                     )
-                )
-                when (sessionType) {
-                    SessionType.STRENGTH.name -> {
-                        val setsArray = sessionObj.optJSONArray("sets") ?: JSONArray()
-                        for (j in 0 until setsArray.length()) {
-                            val setObj = setsArray.getJSONObject(j)
-                            val exerciseName = setObj.getString("exerciseName")
-                            val exerciseId = setObj.optLong("exerciseId", 0L)
-                            val exercise = exerciseRepo.getExerciseById(exerciseId)
-                                ?: exerciseRepo.getByName(exerciseName)
-                                ?: run {
-                                    val newId = exerciseRepo.insertExercise(
-                                        Exercise(
-                                            name = exerciseName,
-                                            category = ExerciseCategory.STRENGTH,
-                                            primaryMuscles = emptyList(),
-                                            isCustom = true
-                                        )
-                                    )
-                                    exerciseRepo.getExerciseById(newId)!!
-                                }
-                            workoutRepo.insertSet(
-                                WorkoutSet(
-                                    sessionId = newSessionId,
-                                    exerciseId = exercise.id,
-                                    exerciseName = exercise.name,
-                                    setNumber = setObj.optInt("setNumber", j + 1),
-                                    reps = setObj.optInt("reps", 0),
-                                    weightKg = setObj.optDouble("weightKg", 0.0).toFloat(),
-                                    isBodyweight = setObj.optBoolean("isBodyweight", false),
-                                    rpe = if (setObj.isNull("rpe")) null else setObj.optDouble("rpe").toFloat(),
-                                    loggedAt = setObj.optLong("loggedAt", System.currentTimeMillis())
-                                )
-                            )
-                        }
+                }
+                item.runningEntry?.let { altRepo.upsertRunningEntry(it.copy(sessionId = sessionId)) }
+                item.routes.forEach { altRepo.insertBoulderingRoute(it.copy(sessionId = sessionId)) }
+            } catch (e: Exception) {
+                // Sets, running entry and routes are removed with the session (ON DELETE CASCADE)
+                newSessionId?.let { workoutRepo.deleteSessionById(it) }
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun parseHistoryJson(json: String): List<ImportedSession> {
+        val sessionsArray = JSONObject(json).getJSONArray("sessions")
+        return (0 until sessionsArray.length()).map { i ->
+            val sessionObj = sessionsArray.getJSONObject(i)
+            val startedAt = sessionObj.getLong("startedAt")
+            val sessionType = sessionObj.optString("sessionType", SessionType.STRENGTH.name)
+            val session = WorkoutSession(
+                name = sessionObj.getString("name"),
+                startedAt = startedAt,
+                finishedAt = sessionObj.optLong("finishedAt", startedAt),
+                notes = sessionObj.optString("notes", ""),
+                sessionType = sessionType
+            )
+            var sets = emptyList<WorkoutSet>()
+            var runningEntry: RunningEntry? = null
+            var routes = emptyList<BoulderingRoute>()
+            when (sessionType) {
+                SessionType.STRENGTH.name -> {
+                    val setsArray = sessionObj.optJSONArray("sets") ?: JSONArray()
+                    sets = (0 until setsArray.length()).map { j ->
+                        val setObj = setsArray.getJSONObject(j)
+                        WorkoutSet(
+                            sessionId = 0,
+                            exerciseId = 0,
+                            exerciseName = setObj.getString("exerciseName"),
+                            setNumber = setObj.optInt("setNumber", j + 1),
+                            reps = setObj.optInt("reps", 0),
+                            weightKg = setObj.optDouble("weightKg", 0.0).toFloat(),
+                            isBodyweight = setObj.optBoolean("isBodyweight", false),
+                            rpe = if (setObj.isNull("rpe")) null else setObj.optDouble("rpe").toFloat(),
+                            loggedAt = setObj.optLong("loggedAt", System.currentTimeMillis())
+                        )
                     }
-                    SessionType.RUNNING.name -> {
-                        val entryObj = sessionObj.optJSONObject("runningEntry")
-                        if (entryObj != null) {
-                            altRepo.upsertRunningEntry(
-                                RunningEntry(
-                                    sessionId = newSessionId,
-                                    distanceKm = entryObj.optDouble("distanceKm", 0.0).toFloat(),
-                                    durationSeconds = entryObj.optLong("durationSeconds", 0)
-                                )
-                            )
-                        }
+                }
+                SessionType.RUNNING.name -> {
+                    runningEntry = sessionObj.optJSONObject("runningEntry")?.let { entryObj ->
+                        RunningEntry(
+                            sessionId = 0,
+                            distanceKm = entryObj.optDouble("distanceKm", 0.0).toFloat(),
+                            durationSeconds = entryObj.optLong("durationSeconds", 0)
+                        )
                     }
-                    SessionType.BOULDERING.name -> {
-                        val routesArray = sessionObj.optJSONArray("boulderingRoutes") ?: JSONArray()
-                        for (j in 0 until routesArray.length()) {
-                            val routeObj = routesArray.getJSONObject(j)
-                            altRepo.insertBoulderingRoute(
-                                BoulderingRoute(
-                                    sessionId = newSessionId,
-                                    description = routeObj.getString("description"),
-                                    isCompleted = routeObj.optBoolean("isCompleted", true)
-                                )
-                            )
-                        }
+                }
+                SessionType.BOULDERING.name -> {
+                    val routesArray = sessionObj.optJSONArray("boulderingRoutes") ?: JSONArray()
+                    routes = (0 until routesArray.length()).map { j ->
+                        val routeObj = routesArray.getJSONObject(j)
+                        BoulderingRoute(
+                            sessionId = 0,
+                            description = routeObj.getString("description"),
+                            isCompleted = routeObj.optBoolean("isCompleted", true)
+                        )
                     }
                 }
             }
-            true
-        } catch (e: Exception) {
-            false
+            ImportedSession(session, sets, runningEntry, routes)
         }
     }
 

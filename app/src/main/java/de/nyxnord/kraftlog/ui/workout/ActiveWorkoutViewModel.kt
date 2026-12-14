@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class LiveSet(
     val id: Long = 0,
@@ -58,6 +60,10 @@ class ActiveWorkoutViewModel(
     val uiState: StateFlow<ActiveWorkoutUiState> = _uiState.asStateFlow()
 
     private var restTimerJob: Job? = null
+
+    // Serialises set inserts/deletes so a quick log → unlog → log sequence always sees
+    // the row id written by the previous step (no orphaned or duplicate rows).
+    private val setWriteMutex = Mutex()
     private var sessionStartMs: Long = System.currentTimeMillis()
 
     init {
@@ -87,6 +93,8 @@ class ActiveWorkoutViewModel(
             sessionName = "Ad-hoc Workout"
             rawExerciseDetails = null
         }
+
+        if (routineId != -1L) routineRepo.markRoutineUsed(routineId)
 
         sessionStartMs = System.currentTimeMillis()
         val sessionId = workoutRepo.insertSession(
@@ -161,42 +169,35 @@ class ActiveWorkoutViewModel(
                 val perSetReps = re.targetRepsPerSet.split(",").filter { it.isNotBlank() }
                 val lastSets = workoutRepo.getLastSessionSetsForExercise(exerciseId, session.id)
 
-                val loggedSets = exerciseMap[exerciseId]?.map { set ->
-                    val weightStr = if (set.isBodyweight) ""
-                    else if (set.weightKg == set.weightKg.toLong().toFloat())
-                        set.weightKg.toLong().toString()
-                    else set.weightKg.toString()
-                    LiveSet(
-                        id = set.id,
-                        setNumber = set.setNumber,
-                        reps = set.reps.toString(),
-                        weight = weightStr,
-                        isBodyweight = set.isBodyweight,
-                        isLogged = true
-                    )
-                } ?: emptyList()
-
-                val lastLoggedSetNum = loggedSets.lastOrNull()?.setNumber ?: 0
-                val remainingSets = (lastLoggedSetNum + 1..maxOf(re.targetSets, lastSets.maxOfOrNull { it.setNumber } ?: 0)).map { setNum ->
-                    val lastSet = lastSets.find { it.setNumber == setNum }
-                    LiveSet(
-                        setNumber = setNum,
-                        reps = lastSet?.reps?.toString()
-                            ?: perSetReps.getOrElse(setNum - 1) { re.targetReps.toString() },
-                        weight = lastSet?.let {
-                            if (it.isBodyweight) ""
-                            else if (it.weightKg == it.weightKg.toLong().toFloat()) it.weightKg.toLong().toString()
-                            else it.weightKg.toString()
-                        } ?: perSetWeights.getOrElse(setNum - 1) { re.targetWeightKg?.toString() ?: "" },
-                        isBodyweight = lastSet?.isBodyweight ?: false
-                    )
+                val loggedByNumber = exerciseMap[exerciseId]
+                    ?.associateBy { it.setNumber }
+                    ?: emptyMap()
+                val totalSets = maxOf(
+                    re.targetSets,
+                    lastSets.maxOfOrNull { it.setNumber } ?: 0,
+                    loggedByNumber.keys.maxOrNull() ?: 0
+                )
+                // Rebuild every set slot: logged sets from the DB, the rest from the template,
+                // so a skipped set between two logged ones isn't lost on resume.
+                val allSets = (1..totalSets).map { setNum ->
+                    loggedByNumber[setNum]?.let { loggedLiveSet(it) } ?: run {
+                        val lastSet = lastSets.find { it.setNumber == setNum }
+                        LiveSet(
+                            setNumber = setNum,
+                            reps = lastSet?.reps?.toString()
+                                ?: perSetReps.getOrElse(setNum - 1) { re.targetReps.toString() },
+                            weight = lastSet?.let { formatWeight(it) }
+                                ?: perSetWeights.getOrElse(setNum - 1) { re.targetWeightKg?.toString() ?: "" },
+                            isBodyweight = lastSet?.isBodyweight ?: false
+                        )
+                    }
                 }
 
                 exercises.add(
                     LiveExercise(
                         exerciseId = exerciseId,
                         exerciseName = routineItem.exercise.name,
-                        sets = loggedSets + remainingSets,
+                        sets = allSets,
                         restSeconds = re.restSeconds,
                         lastSets = lastSets
                     )
@@ -204,28 +205,18 @@ class ActiveWorkoutViewModel(
             }
         }
 
-        // Any exercises added ad-hoc during the workout (logged but not in routine)
-        for ((exerciseId, exerciseSets) in exerciseMap) {
-            if (routineExerciseMap.containsKey(exerciseId)) continue
+        // Exercises added ad-hoc during the workout (logged but not in the routine),
+        // in the order they were first logged. The DAO query sorts by name.
+        val adHocExercises = exerciseMap.entries
+            .filter { !routineExerciseMap.containsKey(it.key) }
+            .sortedBy { entry -> entry.value.minOf { it.loggedAt } }
+        for ((exerciseId, exerciseSets) in adHocExercises) {
             val lastSets = workoutRepo.getLastSessionSetsForExercise(exerciseId, session.id)
             exercises.add(
                 LiveExercise(
                     exerciseId = exerciseId,
                     exerciseName = exerciseSets.first().exerciseName,
-                    sets = exerciseSets.map { set ->
-                        val weightStr = if (set.isBodyweight) ""
-                        else if (set.weightKg == set.weightKg.toLong().toFloat())
-                            set.weightKg.toLong().toString()
-                        else set.weightKg.toString()
-                        LiveSet(
-                            id = set.id,
-                            setNumber = set.setNumber,
-                            reps = set.reps.toString(),
-                            weight = weightStr,
-                            isBodyweight = set.isBodyweight,
-                            isLogged = true
-                        )
-                    },
+                    sets = exerciseSets.sortedBy { it.setNumber }.map { loggedLiveSet(it) },
                     lastSets = lastSets
                 )
             )
@@ -262,27 +253,25 @@ class ActiveWorkoutViewModel(
         updatedExercises[exerciseIndex] = ex.copy(sets = updatedSets)
         _uiState.update { it.copy(exercises = updatedExercises) }
 
-        // Persist and store the returned row ID so edits can update the record
+        // Persist and store the returned row ID so a later unlog can delete the record.
+        // The current id is read inside the lock, so an unlog that ran just before is respected.
         viewModelScope.launch {
-            val insertedId = workoutRepo.insertSet(
-                WorkoutSet(
-                    id = set.id,
-                    sessionId = state.sessionId,
-                    exerciseId = ex.exerciseId,
-                    exerciseName = ex.exerciseName,
-                    setNumber = set.setNumber,
-                    reps = reps,
-                    weightKg = weight,
-                    isBodyweight = set.isBodyweight
+            setWriteMutex.withLock {
+                val currentId = _uiState.value.exercises
+                    .getOrNull(exerciseIndex)?.sets?.getOrNull(setIndex)?.id ?: set.id
+                val insertedId = workoutRepo.insertSet(
+                    WorkoutSet(
+                        id = currentId,
+                        sessionId = state.sessionId,
+                        exerciseId = ex.exerciseId,
+                        exerciseName = ex.exerciseName,
+                        setNumber = set.setNumber,
+                        reps = reps,
+                        weightKg = weight,
+                        isBodyweight = set.isBodyweight
+                    )
                 )
-            )
-            _uiState.update { s ->
-                val exList = s.exercises.toMutableList()
-                val exItem = exList[exerciseIndex]
-                val setList = exItem.sets.toMutableList()
-                setList[setIndex] = setList[setIndex].copy(id = insertedId)
-                exList[exerciseIndex] = exItem.copy(sets = setList)
-                s.copy(exercises = exList)
+                updateSetId(exerciseIndex, setIndex, insertedId)
             }
         }
 
@@ -311,7 +300,44 @@ class ActiveWorkoutViewModel(
             exList[exerciseIndex] = ex.copy(sets = setList)
             state.copy(exercises = exList)
         }
+        // Remove the saved row too, otherwise an unlogged set still ends up in history and stats.
+        viewModelScope.launch {
+            setWriteMutex.withLock {
+                val id = _uiState.value.exercises
+                    .getOrNull(exerciseIndex)?.sets?.getOrNull(setIndex)?.id ?: 0L
+                if (id != 0L) {
+                    workoutRepo.deleteSetById(id)
+                    updateSetId(exerciseIndex, setIndex, 0L)
+                }
+            }
+        }
     }
+
+    private fun updateSetId(exerciseIndex: Int, setIndex: Int, id: Long) {
+        _uiState.update { s ->
+            val exList = s.exercises.toMutableList()
+            val exItem = exList.getOrNull(exerciseIndex) ?: return@update s
+            val setList = exItem.sets.toMutableList()
+            if (setIndex !in setList.indices) return@update s
+            setList[setIndex] = setList[setIndex].copy(id = id)
+            exList[exerciseIndex] = exItem.copy(sets = setList)
+            s.copy(exercises = exList)
+        }
+    }
+
+    private fun formatWeight(set: WorkoutSet): String =
+        if (set.isBodyweight) ""
+        else if (set.weightKg == set.weightKg.toLong().toFloat()) set.weightKg.toLong().toString()
+        else set.weightKg.toString()
+
+    private fun loggedLiveSet(set: WorkoutSet) = LiveSet(
+        id = set.id,
+        setNumber = set.setNumber,
+        reps = set.reps.toString(),
+        weight = formatWeight(set),
+        isBodyweight = set.isBodyweight,
+        isLogged = true
+    )
 
     fun minimizeRestTimer() {
         _uiState.update { it.copy(restTimerDismissed = true) }

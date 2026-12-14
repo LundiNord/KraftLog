@@ -41,6 +41,9 @@ interface RoutineDao {
     @Delete
     suspend fun deleteRoutine(routine: Routine)
 
+    @Query("UPDATE routines SET lastUsedAt = :timestamp WHERE id = :id")
+    suspend fun markRoutineUsed(id: Long, timestamp: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRoutineExercises(routineExercises: List<RoutineExercise>)
 

@@ -29,6 +29,9 @@ class RoutineRepository(private val dao: RoutineDao) {
 
     suspend fun deleteRoutine(routine: Routine) = dao.deleteRoutine(routine)
 
+    suspend fun markRoutineUsed(id: Long, timestamp: Long = System.currentTimeMillis()) =
+        dao.markRoutineUsed(id, timestamp)
+
     suspend fun replaceRoutineExercises(routineId: Long, exercises: List<RoutineExercise>) =
         dao.replaceRoutineExercises(routineId, exercises)
 }
