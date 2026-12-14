@@ -1,5 +1,7 @@
 package de.nyxnord.kraftlog.ui.weight
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
@@ -50,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +68,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -72,6 +77,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.nyxnord.kraftlog.KraftLogApplication
 import de.nyxnord.kraftlog.data.local.entity.BodyWeightEntry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -95,6 +103,33 @@ fun WeightScreen(app: KraftLogApplication) {
 
     var showDialog by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    var exportFailed by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    fun exportLauncherFor(produce: suspend () -> String) = { uri: android.net.Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val ok = runCatching {
+                    val text = produce()
+                    withContext(Dispatchers.IO) {
+                        context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+                            ?: error("cannot open output")
+                    }
+                }.isSuccess
+                if (!ok) exportFailed = true
+            }
+        }
+    }
+    val exportJsonLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+        exportLauncherFor { vm.exportJson() }
+    )
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv"),
+        exportLauncherFor { vm.exportCsv() }
+    )
 
     Scaffold(
         topBar = {
@@ -131,6 +166,32 @@ fun WeightScreen(app: KraftLogApplication) {
                                     showMenu = false
                                 }
                             )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Export as CSV") },
+                                leadingIcon = { Icon(Icons.Default.FileUpload, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    exportCsvLauncher.launch("kraftlog_weight.csv")
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text("Export as JSON")
+                                        Text(
+                                            "Can be imported into KraftLog for Nextcloud",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                leadingIcon = { Icon(Icons.Default.FileUpload, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    exportJsonLauncher.launch("kraftlog_weight.json")
+                                }
+                            )
                         }
                     }
                 }
@@ -164,6 +225,17 @@ fun WeightScreen(app: KraftLogApplication) {
                 modifier = Modifier.padding(innerPadding)
             )
         }
+    }
+
+    if (exportFailed) {
+        AlertDialog(
+            onDismissRequest = { exportFailed = false },
+            title = { Text("Export Failed") },
+            text = { Text("The weight data could not be written to the selected file.") },
+            confirmButton = {
+                TextButton(onClick = { exportFailed = false }) { Text("OK") }
+            }
+        )
     }
 
     if (showDialog) {
