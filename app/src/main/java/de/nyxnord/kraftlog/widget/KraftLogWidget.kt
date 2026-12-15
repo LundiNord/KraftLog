@@ -28,6 +28,7 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import de.nyxnord.kraftlog.MainActivity
 import de.nyxnord.kraftlog.data.local.KraftLogDatabase
+import de.nyxnord.kraftlog.ui.common.periodStartMillis
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
@@ -39,21 +40,10 @@ class KraftLogWidget : GlanceAppWidget() {
         val dao = KraftLogDatabase.getInstance(context).workoutSessionDao()
         val sessions = dao.getFinishedSessionsList()
 
-        fun periodStart(field: Int): Long {
-            val cal = Calendar.getInstance()
-            when (field) {
-                Calendar.DAY_OF_WEEK -> cal.set(Calendar.DAY_OF_WEEK, cal.firstDayOfWeek)
-                Calendar.DAY_OF_MONTH -> cal.set(Calendar.DAY_OF_MONTH, 1)
-            }
-            cal.set(Calendar.HOUR_OF_DAY, 0)
-            cal.set(Calendar.MINUTE, 0)
-            cal.set(Calendar.SECOND, 0)
-            cal.set(Calendar.MILLISECOND, 0)
-            return cal.timeInMillis
-        }
-
-        val weekSessions = sessions.count { it.startedAt >= periodStart(Calendar.DAY_OF_WEEK) }
-        val monthSessions = sessions.count { it.startedAt >= periodStart(Calendar.DAY_OF_MONTH) }
+        val weekStart = periodStartMillis(Calendar.DAY_OF_WEEK)
+        val monthStart = periodStartMillis(Calendar.DAY_OF_MONTH)
+        val weekSessions = sessions.count { it.startedAt >= weekStart }
+        val monthSessions = sessions.count { it.startedAt >= monthStart }
         val lastSession = sessions.firstOrNull()
         val lastDaysAgo = lastSession?.finishedAt?.let {
             TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis() - it)

@@ -3,7 +3,7 @@ package de.nyxnord.kraftlog.ui.workout
 import de.nyxnord.kraftlog.data.local.entity.WorkoutSet
 
 /**
- * Pure helpers behind the set prefill and formatting shown in the active workout.
+ * Pure helpers behind the set prefill shown in the active workout.
  *
  * Extracted from [ActiveWorkoutViewModel], where the same three blocks of parsing and
  * formatting used to be pasted at every place a LiveSet was built — the new-session
@@ -11,9 +11,16 @@ import de.nyxnord.kraftlog.data.local.entity.WorkoutSet
  */
 object SetPrefill {
 
-    /** Splits a comma-separated per-set list ("60,65,70") into trimmed, non-blank parts. */
-    fun parsePerSetList(raw: String): List<String> =
-        raw.split(",").filter { it.isNotBlank() }.map { it.trim() }
+    /**
+     * Splits a comma-separated per-set list ("60,65,70") into trimmed parts, one per set.
+     * Positions are kept: the routine editor stores a blank slot for a set without a target
+     * ("60,,70"), and dropping it moved set 3's target onto set 2. A list with no value at
+     * all yields an empty list.
+     */
+    fun parsePerSetList(raw: String): List<String> {
+        val parts = raw.split(",").map { it.trim() }
+        return if (parts.all { it.isEmpty() }) emptyList() else parts
+    }
 
     /**
      * The value to prefill for set [setNumber] (1-based): the previous session's logged
@@ -31,14 +38,6 @@ object SetPrefill {
         lastSets.find { it.setNumber == setNumber }?.let { return pick(it) }
         return perSetList.getOrNull(setNumber - 1)?.let(parse) ?: singleTarget
     }
-
-    /**
-     * Renders a weight the way the text fields want it: whole kilograms without a
-     * decimal tail ("70" not "70.0"), fractional weights as-is.
-     */
-    fun formatWeight(weightKg: Float): String =
-        if (weightKg == weightKg.toLong().toFloat()) weightKg.toLong().toString()
-        else weightKg.toString()
 
     /**
      * Whether a log attempt carries usable values. An empty or malformed field is not a

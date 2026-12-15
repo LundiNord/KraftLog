@@ -30,7 +30,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as KraftLogApplication
-        extractWidgetIntent(intent)
+        // Only a fresh launch carries a new widget tap. On recreation (rotation, process
+        // restore) or a relaunch from recents the intent is the old one, and acting on it
+        // again pushed a second workout screen onto the back stack.
+        val fromHistory = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !fromHistory) extractWidgetIntent(intent)
         setContent {
             val routineId by pendingRoutineId.collectAsState()
             KraftLogTheme {
@@ -47,11 +51,12 @@ class MainActivity : ComponentActivity() {
         extractWidgetIntent(intent)
     }
 
-    private fun extractWidgetIntent(intent: Intent?) {
-        val routineId = intent?.getLongExtra(EXTRA_START_ROUTINE_ID, Long.MIN_VALUE)
-            ?: Long.MIN_VALUE
+    private fun extractWidgetIntent(intent: Intent) {
+        val routineId = intent.getLongExtra(EXTRA_START_ROUTINE_ID, Long.MIN_VALUE)
         if (routineId != Long.MIN_VALUE) {
             pendingRoutineId.value = routineId
+            // Consumed: a later recreation of this activity instance must not replay it.
+            intent.removeExtra(EXTRA_START_ROUTINE_ID)
         }
     }
 }

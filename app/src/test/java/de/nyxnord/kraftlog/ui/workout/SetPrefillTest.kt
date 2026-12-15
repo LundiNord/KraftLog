@@ -34,10 +34,22 @@ class SetPrefillTest {
     }
 
     @Test
-    fun `blank entries are dropped rather than becoming zero targets`() {
-        // "60,,70" used to produce a hole that getOrElse silently filled from the wrong
-        // place; dropping keeps index arithmetic honest.
-        assertEquals(listOf("60", "70"), SetPrefill.parsePerSetList("60,,70"))
+    fun `blank entries keep their position`() {
+        // The routine editor stores one slot per set, blank when the set has no target.
+        // Dropping blanks moved set 3's target onto set 2.
+        assertEquals(listOf("60", "", "70"), SetPrefill.parsePerSetList("60,,70"))
+    }
+
+    @Test
+    fun `a blank per-set slot falls back to the single target, later slots stay put`() {
+        val perSet = SetPrefill.parsePerSetList("60,,70")
+        fun weightFor(setNumber: Int) = SetPrefill.prefill(
+            setNumber = setNumber, lastSets = emptyList(), pick = { it.weightKg },
+            perSetList = perSet, parse = { it.toFloatOrNull() }, singleTarget = 50f,
+        )
+        assertEquals(60f, weightFor(1))
+        assertEquals(50f, weightFor(2))
+        assertEquals(70f, weightFor(3))
     }
 
     @Test
@@ -96,19 +108,6 @@ class SetPrefillTest {
             singleTarget = null,
         )
         assertNull(result)
-    }
-
-    // ── formatWeight ─────────────────────────────────────────────────────────
-
-    @Test
-    fun `whole kilograms render without a decimal tail`() {
-        assertEquals("70", SetPrefill.formatWeight(70f))
-        assertEquals("0", SetPrefill.formatWeight(0f))
-    }
-
-    @Test
-    fun `fractional weights keep their decimals`() {
-        assertEquals("62.5", SetPrefill.formatWeight(62.5f))
     }
 
     // ── isValidLog ───────────────────────────────────────────────────────────

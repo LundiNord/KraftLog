@@ -9,8 +9,6 @@ import kotlinx.coroutines.flow.map
 
 class RoutineRepository(private val dao: RoutineDao) {
 
-    fun getAllRoutines(): Flow<List<Routine>> = dao.getAllRoutines()
-
     fun getAllRoutinesWithExerciseDetails(): Flow<List<RoutineWithExerciseDetails>> =
         dao.getAllRoutinesWithExerciseDetails().map { list ->
             list.map { r -> r.copy(exerciseDetails = r.exerciseDetails.sortedBy { it.routineExercise.orderIndex }) }

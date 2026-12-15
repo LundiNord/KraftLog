@@ -54,10 +54,10 @@ class HistoryViewModel(
         else ReminderScheduler.cancel(context)
     }
 
-    fun setReminderIntervalDays(context: Context, days: Int) {
+    // The daily reminder check reads the interval itself, so nothing needs rescheduling.
+    fun setReminderIntervalDays(days: Int) {
         reminderPreferences.intervalDays = days
         _reminderIntervalDays.value = days
-        if (reminderPreferences.enabled) ReminderScheduler.reschedule(context)
     }
 
     val sessions: StateFlow<List<WorkoutSession>> =
@@ -71,7 +71,7 @@ class HistoryViewModel(
 
     val lifetimeStats: StateFlow<LifetimeStats> = combine(
         workoutRepo.getAllSessions().map { list -> list.filter { it.finishedAt != null } },
-        workoutRepo.getAllSets()
+        workoutRepo.getFinishedSets()
     ) { finishedSessions, sets ->
         LifetimeStats(
             sessions = finishedSessions.size,

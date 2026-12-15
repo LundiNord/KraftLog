@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -53,7 +54,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -65,6 +69,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.nyxnord.kraftlog.KraftLogApplication
+import de.nyxnord.kraftlog.ui.common.Format
+import de.nyxnord.kraftlog.ui.exercises.ExercisePickerDialog
+import de.nyxnord.kraftlog.ui.workout.SetPrefill
 import de.nyxnord.kraftlog.data.local.entity.Exercise
 import de.nyxnord.kraftlog.data.local.entity.RoutineExercise
 import de.nyxnord.kraftlog.data.local.relation.RoutineExerciseWithExercise
@@ -227,7 +234,7 @@ fun RoutineDetailScreen(
     onDeleted: () -> Unit = onBack
 ) {
     val vm: RoutinesViewModel = viewModel(factory = RoutinesViewModel.factory(app.routineRepository))
-    val routineDetail by vm.getRoutineDetail(routineId).collectAsState()
+    val routineDetail by remember(routineId) { vm.getRoutineDetail(routineId) }.collectAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showDeleteDialog by remember { mutableStateOf(false) }
@@ -323,9 +330,7 @@ fun RoutineDetailScreen(
                 }
             }
 
-            val sorted = detail.exerciseDetails.sortedBy { it.routineExercise.orderIndex }
-            items(sorted.size) { idx ->
-                val item = sorted[idx]
+            items(detail.exerciseDetails, key = { it.exercise.id }) { item ->
                 ExerciseTargetCard(item)
             }
 
@@ -337,8 +342,8 @@ fun RoutineDetailScreen(
 @Composable
 private fun ExerciseTargetCard(item: RoutineExerciseWithExercise) {
     val re = item.routineExercise
-    val weights = re.targetWeightsPerSet.split(",").filter { it.isNotBlank() }
-    val repsPerSet = re.targetRepsPerSet.split(",").filter { it.isNotBlank() }
+    val weights = SetPrefill.parsePerSetList(re.targetWeightsPerSet)
+    val repsPerSet = SetPrefill.parsePerSetList(re.targetRepsPerSet)
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(item.exercise.name, style = MaterialTheme.typography.titleMedium)
@@ -353,7 +358,7 @@ private fun ExerciseTargetCard(item: RoutineExerciseWithExercise) {
                 Text(
                     (0 until re.targetSets).joinToString("  ·  ") { i ->
                         val w = weights.getOrNull(i)
-                        val r = repsPerSet.getOrElse(i) { re.targetReps.toString() }
+                        val r = repsPerSet.getOrNull(i)?.takeIf { it.isNotBlank() } ?: re.targetReps.toString()
                         buildString {
                             append("S${i + 1}:")
                             if (!w.isNullOrBlank()) append(" ${w}kg")
@@ -373,10 +378,32 @@ private fun ExerciseTargetCard(item: RoutineExerciseWithExercise) {
 data class EditableRoutineExercise(
     val exerciseId: Long,
     val exerciseName: String,
-    var sets: String = "3",
-    var setWeights: List<String> = List(3) { "" },
-    var setReps: List<String> = List(3) { "" },
-    var restSeconds: String = "90"
+    val sets: String = "3",
+    val setWeights: List<String> = List(3) { "" },
+    val setReps: List<String> = List(3) { "" },
+    val restSeconds: String = "90"
+)
+
+/** Keeps the editor's exercise list across rotation and process death. */
+private val EditableExercisesSaver = listSaver<SnapshotStateList<EditableRoutineExercise>, Any>(
+    save = { list ->
+        list.flatMap {
+            listOf(it.exerciseId, it.exerciseName, it.sets, ArrayList(it.setWeights), ArrayList(it.setReps), it.restSeconds)
+        }
+    },
+    restore = { flat ->
+        flat.chunked(6).map { f ->
+            @Suppress("UNCHECKED_CAST")
+            EditableRoutineExercise(
+                exerciseId = f[0] as Long,
+                exerciseName = f[1] as String,
+                sets = f[2] as String,
+                setWeights = f[3] as List<String>,
+                setReps = f[4] as List<String>,
+                restSeconds = f[5] as String
+            )
+        }.toMutableStateList()
+    }
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -392,21 +419,24 @@ fun RoutineEditScreen(
 
     var name by rememberSaveable { mutableStateOf("") }
     var description by rememberSaveable { mutableStateOf("") }
-    val exerciseItems = remember { mutableStateListOf<EditableRoutineExercise>() }
+    val exerciseItems = rememberSaveable(saver = EditableExercisesSaver) { mutableStateListOf() }
     var showExercisePicker by remember { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    // Saveable, so a rotation doesn't reload from the database over the user's edits.
+    var loaded by rememberSaveable { mutableStateOf(routineId == -1L) }
 
     // Load existing routine data once when editing
     LaunchedEffect(routineId) {
-        if (routineId != -1L) {
+        if (!loaded) {
             val detail = vm.loadRoutineForEdit(routineId) ?: return@LaunchedEffect
             name = detail.routine.name
             description = detail.routine.description
             exerciseItems.clear()
-            detail.exerciseDetails.sortedBy { it.routineExercise.orderIndex }.forEach { item ->
+            detail.exerciseDetails.forEach { item ->
                 val re = item.routineExercise
                 val setCount = re.targetSets
-                val parsedWeights = re.targetWeightsPerSet.split(",").filter { it.isNotBlank() }
-                val parsedReps = re.targetRepsPerSet.split(",").filter { it.isNotBlank() }
+                val parsedWeights = SetPrefill.parsePerSetList(re.targetWeightsPerSet)
+                val parsedReps = SetPrefill.parsePerSetList(re.targetRepsPerSet)
                 exerciseItems.add(
                     EditableRoutineExercise(
                         exerciseId = item.exercise.id,
@@ -418,6 +448,7 @@ fun RoutineEditScreen(
                     )
                 )
             }
+            loaded = true
         }
     }
 
@@ -433,6 +464,7 @@ fun RoutineEditScreen(
                 actions = {
                     TextButton(
                         onClick = {
+                            isSaving = true
                             scope.launch {
                                 val routineExercises = exerciseItems.mapIndexed { idx, item ->
                                     RoutineExercise(
@@ -451,7 +483,8 @@ fun RoutineEditScreen(
                                 onSaved(savedId)
                             }
                         },
-                        enabled = name.isNotBlank()
+                        // isSaving: a double tap used to create a new routine twice.
+                        enabled = name.isNotBlank() && loaded && !isSaving
                     ) {
                         Text("Save")
                     }
@@ -528,6 +561,8 @@ fun RoutineEditScreen(
     if (showExercisePicker) {
         ExercisePickerDialog(
             app = app,
+            title = "Pick an Exercise",
+            excludeIds = exerciseItems.map { it.exerciseId }.toSet(),
             onPicked = { exercise ->
                 exerciseItems.add(EditableRoutineExercise(exerciseId = exercise.id, exerciseName = exercise.name))
                 showExercisePicker = false
@@ -572,7 +607,8 @@ private fun EditableExerciseCard(
             ) {
                 OutlinedTextField(
                     value = item.sets,
-                    onValueChange = { newSets ->
+                    onValueChange = { input ->
+                        val newSets = Format.digitsInput(input)
                         val count = newSets.toIntOrNull()?.coerceIn(1, 20) ?: item.setWeights.size
                         val newWeights = List(count) { i -> item.setWeights.getOrElse(i) { "" } }
                         val newReps = List(count) { i -> item.setReps.getOrElse(i) { "" } }
@@ -585,7 +621,7 @@ private fun EditableExerciseCard(
                 )
                 OutlinedTextField(
                     value = item.restSeconds,
-                    onValueChange = { onUpdate(item.copy(restSeconds = it)) },
+                    onValueChange = { onUpdate(item.copy(restSeconds = Format.digitsInput(it))) },
                     label = { Text("Rest (s)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(1f),
@@ -618,7 +654,10 @@ private fun EditableExerciseCard(
                     )
                     OutlinedTextField(
                         value = w,
-                        onValueChange = { newW ->
+                        onValueChange = { input ->
+                            // Commas become dots: per-set weights are stored comma-separated,
+                            // so "62,5" was read back as two sets, 62 and 5.
+                            val newW = Format.decimalInput(input)
                             val newWeights = item.setWeights.toMutableList().also { it[setIdx] = newW }
                             onUpdate(item.copy(setWeights = newWeights))
                         },
@@ -628,7 +667,8 @@ private fun EditableExerciseCard(
                     )
                     OutlinedTextField(
                         value = item.setReps.getOrElse(setIdx) { "" },
-                        onValueChange = { newR ->
+                        onValueChange = { input ->
+                            val newR = Format.digitsInput(input)
                             val newReps = item.setReps.toMutableList().also { it[setIdx] = newR }
                             onUpdate(item.copy(setReps = newReps))
                         },
@@ -640,58 +680,4 @@ private fun EditableExerciseCard(
             }
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ExercisePickerDialog(
-    app: KraftLogApplication,
-    onPicked: (Exercise) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val vm: de.nyxnord.kraftlog.ui.exercises.ExercisesViewModel = viewModel(
-        factory = de.nyxnord.kraftlog.ui.exercises.ExercisesViewModel.factory(
-            app.exerciseRepository, app.workoutRepository
-        )
-    )
-    val exercises by vm.exercises.collectAsState()
-    var query by rememberSaveable { mutableStateOf("") }
-
-    LaunchedEffect(query) { vm.searchQuery.value = query }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Pick an Exercise") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Search…") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                Spacer(Modifier.height(8.dp))
-                LazyColumn {
-                    items(exercises.size) { idx ->
-                        val ex = exercises[idx]
-                        ListItem(
-                            headlineContent = { Text(ex.name) },
-                            supportingContent = {
-                                Text(ex.primaryMuscles.joinToString(", ") {
-                                    it.name.lowercase().replaceFirstChar { c -> c.uppercase() }
-                                })
-                            },
-                            modifier = Modifier.clickable { onPicked(ex) }
-                        )
-                        HorizontalDivider()
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
 }

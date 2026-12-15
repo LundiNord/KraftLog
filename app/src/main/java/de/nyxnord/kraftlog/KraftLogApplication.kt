@@ -1,6 +1,7 @@
 package de.nyxnord.kraftlog
 
 import android.app.Application
+import android.util.Log
 import androidx.glance.appwidget.updateAll
 import de.nyxnord.kraftlog.data.local.KraftLogDatabase
 import de.nyxnord.kraftlog.data.preferences.AppPreferences
@@ -12,8 +13,12 @@ import de.nyxnord.kraftlog.data.repository.RoutineRepository
 import de.nyxnord.kraftlog.data.repository.WorkoutRepository
 import de.nyxnord.kraftlog.notification.ReminderScheduler
 import de.nyxnord.kraftlog.widget.KraftLogWidget
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class KraftLogApplication : Application() {
@@ -28,10 +33,36 @@ class KraftLogApplication : Application() {
     val reminderPreferences by lazy { ReminderPreferences(this) }
     val appPreferences by lazy { AppPreferences(this) }
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         if (reminderPreferences.enabled && !appPreferences.weightOnlyMode.value) {
             ReminderScheduler.schedule(this)
+        }
+        keepWidgetInSync()
+    }
+
+    /**
+     * The widget shows counts and the last finished session. Refresh it whenever the set of
+     * finished sessions changes (a workout of any type finished, a session deleted, history
+     * imported), instead of every screen having to remember to do it.
+     */
+    private fun keepWidgetInSync() {
+        appScope.launch {
+            workoutRepository.getAllSessions()
+                .map { sessions -> sessions.filter { it.finishedAt != null }.map { it.id to it.finishedAt } }
+                .distinctUntilChanged()
+                .collect {
+                    // A failed widget refresh must never take the app down.
+                    try {
+                        KraftLogWidget().updateAll(this@KraftLogApplication)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("KraftLog", "Widget refresh failed", e)
+                    }
+                }
         }
     }
 
@@ -45,12 +76,6 @@ class KraftLogApplication : Application() {
             ReminderScheduler.cancel(this)
         } else if (reminderPreferences.enabled) {
             ReminderScheduler.schedule(this)
-        }
-    }
-
-    fun updateWidget() {
-        CoroutineScope(Dispatchers.IO).launch {
-            KraftLogWidget().updateAll(this@KraftLogApplication)
         }
     }
 }

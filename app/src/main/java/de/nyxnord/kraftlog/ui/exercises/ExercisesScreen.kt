@@ -3,7 +3,6 @@ package de.nyxnord.kraftlog.ui.exercises
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -58,6 +57,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.text.style.TextAlign
 import de.nyxnord.kraftlog.KraftLogApplication
+import de.nyxnord.kraftlog.ui.common.Format
 import de.nyxnord.kraftlog.data.local.entity.Exercise
 import de.nyxnord.kraftlog.data.local.entity.ExerciseCategory
 import de.nyxnord.kraftlog.data.local.entity.MuscleGroup
@@ -67,8 +67,7 @@ import de.nyxnord.kraftlog.data.local.entity.WorkoutSet
 @Composable
 fun ExercisesScreen(
     app: KraftLogApplication,
-    onExerciseClick: (Long) -> Unit,
-    pickerMode: Boolean = false
+    onExerciseClick: (Long) -> Unit
 ) {
     val vm: ExercisesViewModel = viewModel(
         factory = ExercisesViewModel.factory(app.exerciseRepository, app.workoutRepository)
@@ -81,14 +80,12 @@ fun ExercisesScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (pickerMode) "Pick an Exercise" else "Exercises") }
+                title = { Text("Exercises") }
             )
         },
         floatingActionButton = {
-            if (!pickerMode) {
-                FloatingActionButton(onClick = { showAddDialog = true }) {
-                    Icon(Icons.Default.Add, "Add exercise")
-                }
+            FloatingActionButton(onClick = { showAddDialog = true }) {
+                Icon(Icons.Default.Add, "Add exercise")
             }
         }
     ) { innerPadding ->
@@ -125,7 +122,7 @@ fun ExercisesScreen(
                         onClick = {
                             vm.categoryFilter.value = if (categoryFilter == cat) null else cat
                         },
-                        label = { Text(cat.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                        label = { Text(Format.enumLabel(cat.name)) }
                     )
                 }
             }
@@ -136,9 +133,9 @@ fun ExercisesScreen(
                         headlineContent = { Text(exercise.name) },
                         supportingContent = {
                             Text(
-                                "${exercise.category.name.lowercase().replaceFirstChar { it.uppercase() }} · " +
+                                "${Format.enumLabel(exercise.category.name)} · " +
                                     exercise.primaryMuscles.joinToString(", ") {
-                                        it.name.lowercase().replaceFirstChar { c -> c.uppercase() }
+                                        Format.enumLabel(it.name)
                                     }
                             )
                         },
@@ -190,7 +187,7 @@ private fun AddExerciseDialog(
                     onExpandedChange = { categoryExpanded = it }
                 ) {
                     OutlinedTextField(
-                        value = category.name.lowercase().replaceFirstChar { it.uppercase() },
+                        value = Format.enumLabel(category.name),
                         onValueChange = {},
                         readOnly = true,
                         label = { Text("Category") },
@@ -205,7 +202,7 @@ private fun AddExerciseDialog(
                     ) {
                         ExerciseCategory.entries.forEach { cat ->
                             DropdownMenuItem(
-                                text = { Text(cat.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                                text = { Text(Format.enumLabel(cat.name)) },
                                 onClick = {
                                     category = cat
                                     categoryExpanded = false
@@ -228,7 +225,7 @@ private fun AddExerciseDialog(
                                 if (muscle in selectedMuscles) selectedMuscles.remove(muscle)
                                 else selectedMuscles.add(muscle)
                             },
-                            label = { Text(muscle.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                            label = { Text(Format.enumLabel(muscle.name)) }
                         )
                     }
                 }
@@ -291,7 +288,7 @@ fun ExerciseDetailScreen(
                 item {
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        ex.category.name.lowercase().replaceFirstChar { it.uppercase() },
+                        Format.enumLabel(ex.category.name),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
@@ -313,7 +310,7 @@ fun ExerciseDetailScreen(
                                     )
                                     Text(
                                         ex.primaryMuscles.joinToString(", ") {
-                                            it.name.lowercase().replaceFirstChar { c -> c.uppercase() }
+                                            Format.enumLabel(it.name)
                                         },
                                         style = MaterialTheme.typography.labelSmall
                                     )
@@ -328,7 +325,7 @@ fun ExerciseDetailScreen(
                                     )
                                     Text(
                                         ex.secondaryMuscles.joinToString(", ") {
-                                            it.name.lowercase().replaceFirstChar { c -> c.uppercase() }
+                                            Format.enumLabel(it.name)
                                         },
                                         style = MaterialTheme.typography.labelSmall
                                     )
@@ -383,13 +380,13 @@ private fun RecordsCard(records: ExerciseRecords) {
                 if (records.maxWeightKg != null) {
                     RecordStatTile(
                         label = "Best Weight",
-                        value = formatWeight(records.maxWeightKg) + " kg"
+                        value = Format.weight(records.maxWeightKg) + " kg"
                     )
                 }
                 if (records.bestEstimated1RM != null) {
                     RecordStatTile(
                         label = "Est. 1RM",
-                        value = formatWeight(records.bestEstimated1RM) + " kg"
+                        value = "%.1f kg".format(records.bestEstimated1RM)
                     )
                 }
                 if (records.maxRepsInSet != null && records.maxWeightKg == null) {
@@ -429,9 +426,6 @@ private fun RecordStatTile(label: String, value: String) {
         )
     }
 }
-
-private fun formatWeight(kg: Float): String =
-    if (kg % 1f == 0f) "${kg.toInt()}" else "${"%.1f".format(kg)}"
 
 @Composable
 private fun WeightProgressChart(sets: List<WorkoutSet>) {
@@ -570,7 +564,7 @@ private fun SetHistoryRow(set: WorkoutSet) {
         )
         Text(
             if (set.isBodyweight) "${set.reps} reps"
-            else "${set.weightKg} kg × ${set.reps}",
+            else "${Format.weight(set.weightKg)} kg × ${set.reps}",
             style = MaterialTheme.typography.bodyMedium
         )
     }
