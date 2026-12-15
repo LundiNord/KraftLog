@@ -19,14 +19,6 @@ object ReminderScheduler {
         )
     }
 
-    fun reschedule(context: Context) {
-        val request = PeriodicWorkRequestBuilder<WorkoutReminderWorker>(1, TimeUnit.DAYS)
-            .build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-            WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, request
-        )
-    }
-
     fun cancel(context: Context) {
         WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
     }

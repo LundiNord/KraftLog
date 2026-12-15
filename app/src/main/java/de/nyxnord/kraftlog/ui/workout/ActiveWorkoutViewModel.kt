@@ -3,13 +3,14 @@ package de.nyxnord.kraftlog.ui.workout
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import de.nyxnord.kraftlog.KraftLogApplication
+import de.nyxnord.kraftlog.data.local.entity.RoutineExercise
 import de.nyxnord.kraftlog.data.local.entity.SessionType
 import de.nyxnord.kraftlog.data.local.entity.WorkoutSession
 import de.nyxnord.kraftlog.data.local.entity.WorkoutSet
-import de.nyxnord.kraftlog.data.repository.ExerciseRepository
+import de.nyxnord.kraftlog.data.local.relation.RoutineExerciseWithExercise
 import de.nyxnord.kraftlog.data.repository.RoutineRepository
 import de.nyxnord.kraftlog.data.repository.WorkoutRepository
+import de.nyxnord.kraftlog.ui.common.Format
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,8 +36,14 @@ data class LiveExercise(
     val exerciseName: String,
     val sets: List<LiveSet> = emptyList(),
     val restSeconds: Int = 60,
-    val lastSets: List<de.nyxnord.kraftlog.data.local.entity.WorkoutSet> = emptyList()
+    val lastSets: List<WorkoutSet> = emptyList()
 )
+
+/**
+ * A different routine was started while a strength workout is still unfinished. The user
+ * decides whether to resume [unfinishedName] or discard it and start [requestedName].
+ */
+data class WorkoutConflict(val unfinishedName: String, val requestedName: String)
 
 data class ActiveWorkoutUiState(
     val sessionId: Long = 0,
@@ -46,6 +53,7 @@ data class ActiveWorkoutUiState(
     val isFinished: Boolean = false,
     val isDiscarded: Boolean = false,
     val isLoading: Boolean = true,
+    val conflict: WorkoutConflict? = null,
     val restTimerSeconds: Int? = null,
     val restTimerDismissed: Boolean = false
 )
@@ -53,10 +61,7 @@ data class ActiveWorkoutUiState(
 class ActiveWorkoutViewModel(
     private val routineId: Long,
     private val routineRepo: RoutineRepository,
-    private val workoutRepo: WorkoutRepository,
-    private val exerciseRepo: ExerciseRepository,
-    /** Nullable so tests can construct the view model without an Application. */
-    private val app: KraftLogApplication? = null
+    private val workoutRepo: WorkoutRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ActiveWorkoutUiState())
@@ -69,6 +74,9 @@ class ActiveWorkoutViewModel(
     private val setWriteMutex = Mutex()
     private var sessionStartMs: Long = System.currentTimeMillis()
 
+    /** The unfinished session waiting on the user's [WorkoutConflict] decision. */
+    private var conflictingSession: WorkoutSession? = null
+
     init {
         viewModelScope.launch {
             launch { runTimer() }
@@ -77,71 +85,81 @@ class ActiveWorkoutViewModel(
     }
 
     private suspend fun initSession() {
-        // Restore an existing unfinished strength session if one exists
-        val existingSession = workoutRepo.getActiveSessionSync()
-        if (existingSession != null && existingSession.sessionType == SessionType.STRENGTH.name) {
-            restoreSession(existingSession)
-            return
+        val existing = workoutRepo.resumableSession(SessionType.STRENGTH.name) {
+            workoutRepo.getSetsForSessionList(it.id).isNotEmpty()
         }
+        when {
+            existing == null -> startNewSession()
+            // Same routine, or no specific routine asked for (quick workout, resume banner)
+            routineId == -1L || existing.routineId == routineId -> restoreSession(existing)
+            else -> {
+                // Starting routine B used to silently reopen routine A's workout.
+                conflictingSession = existing
+                val requestedName = routineRepo.getRoutineById(routineId)?.name ?: "Workout"
+                _uiState.update {
+                    it.copy(conflict = WorkoutConflict(existing.name, requestedName))
+                }
+            }
+        }
+    }
 
-        // No existing session — start a new one
+    /** Resolves a [WorkoutConflict] by continuing the unfinished workout. */
+    fun resumeUnfinished() {
+        val existing = conflictingSession ?: return
+        conflictingSession = null
+        _uiState.update { it.copy(conflict = null) }
+        viewModelScope.launch { restoreSession(existing) }
+    }
+
+    /** Resolves a [WorkoutConflict] by deleting the unfinished workout and starting the requested one. */
+    fun discardUnfinishedAndStart() {
+        val existing = conflictingSession ?: return
+        conflictingSession = null
+        _uiState.update { it.copy(conflict = null) }
+        viewModelScope.launch {
+            workoutRepo.deleteSessionById(existing.id)
+            startNewSession()
+        }
+    }
+
+    private suspend fun loadRoutineExercises(id: Long): List<RoutineExerciseWithExercise>? =
+        routineRepo.getRoutineWithExerciseDetails(id).first()?.exerciseDetails
+
+    private suspend fun startNewSession() {
         val sessionName: String
-        val rawExerciseDetails: List<de.nyxnord.kraftlog.data.local.relation.RoutineExerciseWithExercise>?
+        val routineExercises: List<RoutineExerciseWithExercise>?
 
         if (routineId != -1L) {
-            val detail = routineRepo.getRoutineWithExerciseDetails(routineId).first()
-            sessionName = detail?.routine?.name ?: "Workout"
-            rawExerciseDetails = detail?.exerciseDetails?.sortedBy { it.routineExercise.orderIndex }
+            sessionName = routineRepo.getRoutineById(routineId)?.name ?: "Workout"
+            routineExercises = loadRoutineExercises(routineId)
+            routineRepo.markRoutineUsed(routineId)
         } else {
             sessionName = "Ad-hoc Workout"
-            rawExerciseDetails = null
+            routineExercises = null
         }
-
-        if (routineId != -1L) routineRepo.markRoutineUsed(routineId)
 
         sessionStartMs = System.currentTimeMillis()
         val sessionId = workoutRepo.insertSession(
             WorkoutSession(
                 routineId = if (routineId == -1L) null else routineId,
                 name = sessionName,
+                startedAt = sessionStartMs,
                 sessionType = SessionType.STRENGTH.name
             )
         )
 
-        val exercises = rawExerciseDetails?.map { item ->
+        val exercises = routineExercises.orEmpty().map { item ->
             val lastSets = workoutRepo.getLastSessionSetsForExercise(item.exercise.id, sessionId)
             val re = item.routineExercise
-            val perSetWeights = SetPrefill.parsePerSetList(re.targetWeightsPerSet)
-            val perSetReps = SetPrefill.parsePerSetList(re.targetRepsPerSet)
+            val totalSets = maxOf(re.targetSets, lastSets.maxOfOrNull { it.setNumber } ?: 0)
             LiveExercise(
                 exerciseId = item.exercise.id,
                 exerciseName = item.exercise.name,
                 restSeconds = re.restSeconds,
-                sets = (1..maxOf(re.targetSets, lastSets.maxOfOrNull { it.setNumber } ?: 0)).map { setNum ->
-                    LiveSet(
-                        setNumber = setNum,
-                        reps = SetPrefill.prefill(
-                            setNumber = setNum,
-                            lastSets = lastSets,
-                            pick = { it.reps.toString() },
-                            perSetList = perSetReps,
-                            parse = { it.toIntOrNull() },
-                            singleTarget = re.targetReps,
-                        )?.toString() ?: "",
-                        weight = SetPrefill.prefill(
-                            setNumber = setNum,
-                            lastSets = lastSets,
-                            pick = { if (it.isBodyweight) "" else SetPrefill.formatWeight(it.weightKg) },
-                            perSetList = perSetWeights,
-                            parse = { it.toFloatOrNull()?.let(SetPrefill::formatWeight) },
-                            singleTarget = re.targetWeightKg?.let(SetPrefill::formatWeight),
-                        ) ?: "",
-                        isBodyweight = lastSets.find { it.setNumber == setNum }?.isBodyweight ?: false
-                    )
-                },
+                sets = (1..totalSets).map { templateSet(it, re, lastSets) },
                 lastSets = lastSets
             )
-        } ?: emptyList()
+        }
 
         _uiState.update {
             it.copy(
@@ -153,91 +171,84 @@ class ActiveWorkoutViewModel(
         }
     }
 
+    /**
+     * An unlogged set slot, prefilled from the previous session's same set number, else the
+     * routine's per-set target, else its single target.
+     */
+    private fun templateSet(setNumber: Int, re: RoutineExercise, lastSets: List<WorkoutSet>): LiveSet {
+        val perSetWeights = SetPrefill.parsePerSetList(re.targetWeightsPerSet)
+        val perSetReps = SetPrefill.parsePerSetList(re.targetRepsPerSet)
+        return LiveSet(
+            setNumber = setNumber,
+            reps = SetPrefill.prefill(
+                setNumber = setNumber,
+                lastSets = lastSets,
+                pick = { it.reps.toString() },
+                perSetList = perSetReps,
+                parse = { it.toIntOrNull()?.toString() },
+                singleTarget = re.targetReps.toString(),
+            ) ?: "",
+            weight = SetPrefill.prefill(
+                setNumber = setNumber,
+                lastSets = lastSets,
+                pick = { if (it.isBodyweight) "" else Format.weight(it.weightKg) },
+                perSetList = perSetWeights,
+                parse = { it.toFloatOrNull()?.let(Format::weight) },
+                singleTarget = re.targetWeightKg?.let(Format::weight),
+            ) ?: "",
+            isBodyweight = lastSets.find { it.setNumber == setNumber }?.isBodyweight ?: false
+        )
+    }
+
     private suspend fun restoreSession(session: WorkoutSession) {
         sessionStartMs = session.startedAt
         val sets = workoutRepo.getSetsForSessionList(session.id)
-        val exerciseMap = LinkedHashMap<Long, MutableList<WorkoutSet>>()
-        for (set in sets) {
-            exerciseMap.getOrPut(set.exerciseId) { mutableListOf() }.add(set)
-        }
+        val loggedByExercise = sets.groupBy { it.exerciseId }
 
-        // Load routine template so all exercises and unlogged sets can be restored
-        val routineExerciseDetails: List<de.nyxnord.kraftlog.data.local.relation.RoutineExerciseWithExercise>? =
-            if (session.routineId != null) {
-                val detail = routineRepo.getRoutineWithExerciseDetails(session.routineId).first()
-                detail?.exerciseDetails?.sortedBy { it.routineExercise.orderIndex }
-            } else null
-        val routineExerciseMap = routineExerciseDetails?.associateBy { it.exercise.id } ?: emptyMap()
+        // Load the routine template so all exercises and unlogged sets can be restored
+        val routineExercises = session.routineId?.let { loadRoutineExercises(it) }.orEmpty()
+        val routineExerciseIds = routineExercises.map { it.exercise.id }.toSet()
 
         val exercises = mutableListOf<LiveExercise>()
 
         // Routine exercises first (in order), including those with no logged sets yet
-        if (routineExerciseDetails != null) {
-            for (routineItem in routineExerciseDetails) {
-                val exerciseId = routineItem.exercise.id
-                val re = routineItem.routineExercise
-                val perSetWeights = SetPrefill.parsePerSetList(re.targetWeightsPerSet)
-                val perSetReps = SetPrefill.parsePerSetList(re.targetRepsPerSet)
-                val lastSets = workoutRepo.getLastSessionSetsForExercise(exerciseId, session.id)
-
-                val loggedByNumber = exerciseMap[exerciseId]
-                    ?.associateBy { it.setNumber }
-                    ?: emptyMap()
-                val totalSets = maxOf(
-                    re.targetSets,
-                    lastSets.maxOfOrNull { it.setNumber } ?: 0,
-                    loggedByNumber.keys.maxOrNull() ?: 0
+        for (routineItem in routineExercises) {
+            val exerciseId = routineItem.exercise.id
+            val re = routineItem.routineExercise
+            val lastSets = workoutRepo.getLastSessionSetsForExercise(exerciseId, session.id)
+            val loggedByNumber = loggedByExercise[exerciseId].orEmpty().associateBy { it.setNumber }
+            val totalSets = maxOf(
+                re.targetSets,
+                lastSets.maxOfOrNull { it.setNumber } ?: 0,
+                loggedByNumber.keys.maxOrNull() ?: 0
+            )
+            // Rebuild every set slot: logged sets from the DB, the rest from the template,
+            // so a skipped set between two logged ones isn't lost on resume.
+            exercises.add(
+                LiveExercise(
+                    exerciseId = exerciseId,
+                    exerciseName = routineItem.exercise.name,
+                    sets = (1..totalSets).map { setNum ->
+                        loggedByNumber[setNum]?.let(::loggedLiveSet) ?: templateSet(setNum, re, lastSets)
+                    },
+                    restSeconds = re.restSeconds,
+                    lastSets = lastSets
                 )
-                // Rebuild every set slot: logged sets from the DB, the rest from the template,
-                // so a skipped set between two logged ones isn't lost on resume.
-                val allSets = (1..totalSets).map { setNum ->
-                    loggedByNumber[setNum]?.let { loggedLiveSet(it) } ?: LiveSet(
-                        setNumber = setNum,
-                        reps = SetPrefill.prefill(
-                            setNumber = setNum,
-                            lastSets = lastSets,
-                            pick = { it.reps.toString() },
-                            perSetList = perSetReps,
-                            parse = { it.toIntOrNull() },
-                            singleTarget = re.targetReps,
-                        )?.toString() ?: "",
-                        weight = SetPrefill.prefill(
-                            setNumber = setNum,
-                            lastSets = lastSets,
-                            pick = { if (it.isBodyweight) "" else SetPrefill.formatWeight(it.weightKg) },
-                            perSetList = perSetWeights,
-                            parse = { it.toFloatOrNull()?.let(SetPrefill::formatWeight) },
-                            singleTarget = re.targetWeightKg?.let(SetPrefill::formatWeight),
-                        ) ?: "",
-                        isBodyweight = lastSets.find { it.setNumber == setNum }?.isBodyweight ?: false
-                    )
-                }
-
-                exercises.add(
-                    LiveExercise(
-                        exerciseId = exerciseId,
-                        exerciseName = routineItem.exercise.name,
-                        sets = allSets,
-                        restSeconds = re.restSeconds,
-                        lastSets = lastSets
-                    )
-                )
-            }
+            )
         }
 
         // Exercises added ad-hoc during the workout (logged but not in the routine),
         // in the order they were first logged. The DAO query sorts by name.
-        val adHocExercises = exerciseMap.entries
-            .filter { !routineExerciseMap.containsKey(it.key) }
+        val adHocExercises = loggedByExercise.entries
+            .filter { it.key !in routineExerciseIds }
             .sortedBy { entry -> entry.value.minOf { it.loggedAt } }
         for ((exerciseId, exerciseSets) in adHocExercises) {
-            val lastSets = workoutRepo.getLastSessionSetsForExercise(exerciseId, session.id)
             exercises.add(
                 LiveExercise(
                     exerciseId = exerciseId,
                     exerciseName = exerciseSets.first().exerciseName,
-                    sets = exerciseSets.sortedBy { it.setNumber }.map { loggedLiveSet(it) },
-                    lastSets = lastSets
+                    sets = exerciseSets.sortedBy { it.setNumber }.map(::loggedLiveSet),
+                    lastSets = workoutRepo.getLastSessionSetsForExercise(exerciseId, session.id)
                 )
             )
         }
@@ -355,16 +366,11 @@ class ActiveWorkoutViewModel(
         }
     }
 
-    private fun formatWeight(set: WorkoutSet): String =
-        if (set.isBodyweight) ""
-        else if (set.weightKg == set.weightKg.toLong().toFloat()) set.weightKg.toLong().toString()
-        else set.weightKg.toString()
-
     private fun loggedLiveSet(set: WorkoutSet) = LiveSet(
         id = set.id,
         setNumber = set.setNumber,
         reps = set.reps.toString(),
-        weight = formatWeight(set),
+        weight = if (set.isBodyweight) "" else Format.weight(set.weightKg),
         isBodyweight = set.isBodyweight,
         isLogged = true
     )
@@ -408,57 +414,58 @@ class ActiveWorkoutViewModel(
     }
 
     fun addExercise(exerciseId: Long, exerciseName: String) {
+        // The same exercise twice shares set numbers, and on resume one card hid the other.
+        if (_uiState.value.exercises.any { it.exerciseId == exerciseId }) return
         viewModelScope.launch {
             val lastSets = workoutRepo.getLastSessionSetsForExercise(exerciseId, _uiState.value.sessionId)
-            val state = _uiState.value
-            val updatedExercises = state.exercises.toMutableList()
             val firstLastSet = lastSets.find { it.setNumber == 1 }
-            updatedExercises.add(
-                LiveExercise(
-                    exerciseId = exerciseId,
-                    exerciseName = exerciseName,
-                    sets = listOf(LiveSet(
-                        setNumber = 1,
-                        reps = firstLastSet?.reps?.toString() ?: "",
-                        weight = if (firstLastSet?.isBodyweight == true) ""
-                        else firstLastSet?.let { SetPrefill.formatWeight(it.weightKg) } ?: "",
-                        isBodyweight = firstLastSet?.isBodyweight ?: false
-                    )),
-                    lastSets = lastSets
-                )
+            val newExercise = LiveExercise(
+                exerciseId = exerciseId,
+                exerciseName = exerciseName,
+                sets = listOf(
+                    firstLastSet?.let { loggedLiveSet(it).copy(id = 0, setNumber = 1, isLogged = false) }
+                        ?: LiveSet(setNumber = 1)
+                ),
+                lastSets = lastSets
             )
-            _uiState.update { it.copy(exercises = updatedExercises) }
+            _uiState.update { state ->
+                if (state.exercises.any { it.exerciseId == exerciseId }) state
+                else state.copy(exercises = state.exercises + newExercise)
+            }
         }
     }
 
     fun finishWorkout() {
+        if (_uiState.value.isLoading) return
         viewModelScope.launch {
             workoutRepo.finishSession(_uiState.value.sessionId)
             _uiState.update { it.copy(isFinished = true) }
-            // The widget reads finished sessions; without this its week/month counts and
-            // "last workout" line stay frozen at whatever the process last happened to see.
-            app?.updateWidget()
         }
     }
 
     fun discardWorkout() {
+        if (_uiState.value.isLoading) return
         viewModelScope.launch {
             workoutRepo.deleteSessionById(_uiState.value.sessionId)
             _uiState.update { it.copy(isDiscarded = true) }
         }
     }
 
+    /** Leaves the conflict prompt without choosing: nothing is changed. */
+    fun cancelConflict() {
+        conflictingSession = null
+        _uiState.update { it.copy(conflict = null, isDiscarded = true) }
+    }
+
     companion object {
         fun factory(
             routineId: Long,
             routineRepo: RoutineRepository,
-            workoutRepo: WorkoutRepository,
-            exerciseRepo: ExerciseRepository,
-            app: KraftLogApplication? = null
+            workoutRepo: WorkoutRepository
         ) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                ActiveWorkoutViewModel(routineId, routineRepo, workoutRepo, exerciseRepo, app) as T
+                ActiveWorkoutViewModel(routineId, routineRepo, workoutRepo) as T
         }
     }
 }

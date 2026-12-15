@@ -79,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.nyxnord.kraftlog.KraftLogApplication
 import de.nyxnord.kraftlog.data.local.entity.BodyWeightEntry
+import de.nyxnord.kraftlog.ui.common.Format
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -87,7 +88,6 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import kotlin.math.abs
 
 private val dateFormat = SimpleDateFormat("dd MMM yyyy", Locale.getDefault())
 private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -275,12 +275,8 @@ private fun WeightContent(
     val avgW = entries.map { it.weightKg }.average().toFloat()
     val totalChange = if (entries.size > 1) latest - entries.last().weightKg else null
 
-    val change7d = remember(entries) {
-        entries.drop(1).minByOrNull { abs(it.date - (now - ms7d)) }?.let { latest - it.weightKg }
-    }
-    val change30d = remember(entries) {
-        entries.drop(1).minByOrNull { abs(it.date - (now - ms30d)) }?.let { latest - it.weightKg }
-    }
+    val change7d = remember(entries) { weightChangeOver(entries, now, ms7d) }
+    val change30d = remember(entries) { weightChangeOver(entries, now, ms30d) }
 
     // Limit chart to last 60 entries for readability
     val chartEntries = if (chronological.size > 60) chronological.takeLast(60) else chronological
@@ -662,27 +658,27 @@ private fun AddWeightDialog(
     val now = remember { Calendar.getInstance() }
 
     var input by remember { mutableStateOf("") }
-    val kg = input.replace(",", ".").toFloatOrNull()
+    val kg = input.toFloatOrNull()
 
-    val datePickerState = rememberDatePickerState(
-        initialSelectedDateMillis = run {
-            val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
-            utcCal.set(now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
-            utcCal.set(Calendar.MILLISECOND, 0)
-            utcCal.timeInMillis
-        }
-    )
-    val timePickerState = rememberTimePickerState(
-        initialHour = now.get(Calendar.HOUR_OF_DAY),
-        initialMinute = now.get(Calendar.MINUTE),
-        is24Hour = true
-    )
+    // The chosen date (UTC midnight, as the date picker works) and time. The pickers edit
+    // their own copies and only OK writes back, so Cancel really leaves the choice unchanged.
+    var selectedDateUtcMs by remember {
+        mutableStateOf<Long?>(
+            Calendar.getInstance(TimeZone.getTimeZone("UTC")).run {
+                set(now.get(Calendar.YEAR), now.get(Calendar.MONTH), now.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+                timeInMillis
+            }
+        )
+    }
+    var selectedHour by remember { mutableIntStateOf(now.get(Calendar.HOUR_OF_DAY)) }
+    var selectedMinute by remember { mutableIntStateOf(now.get(Calendar.MINUTE)) }
 
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
 
-    val selectedDateLabel = remember(datePickerState.selectedDateMillis) {
-        val ms = datePickerState.selectedDateMillis ?: return@remember ""
+    val selectedDateLabel = remember(selectedDateUtcMs) {
+        val ms = selectedDateUtcMs ?: return@remember ""
         val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = ms }
         val localCal = Calendar.getInstance().apply {
             set(utcCal.get(Calendar.YEAR), utcCal.get(Calendar.MONTH), utcCal.get(Calendar.DAY_OF_MONTH), 0, 0, 0)
@@ -690,9 +686,7 @@ private fun AddWeightDialog(
         }
         dateFormat.format(Date(localCal.timeInMillis))
     }
-    val selectedTimeLabel = remember(timePickerState.hour, timePickerState.minute) {
-        "%02d:%02d".format(timePickerState.hour, timePickerState.minute)
-    }
+    val selectedTimeLabel = "%02d:%02d".format(selectedHour, selectedMinute)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -725,7 +719,7 @@ private fun AddWeightDialog(
                 }
                 OutlinedTextField(
                     value = input,
-                    onValueChange = { input = it },
+                    onValueChange = { input = Format.decimalInput(it) },
                     label = { Text("Weight (kg)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -737,15 +731,15 @@ private fun AddWeightDialog(
             TextButton(
                 onClick = {
                     val w = kg ?: return@TextButton
-                    val utcMs = datePickerState.selectedDateMillis ?: return@TextButton
+                    val utcMs = selectedDateUtcMs ?: return@TextButton
                     val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = utcMs }
                     val finalMs = Calendar.getInstance().apply {
                         set(
                             utcCal.get(Calendar.YEAR),
                             utcCal.get(Calendar.MONTH),
                             utcCal.get(Calendar.DAY_OF_MONTH),
-                            timePickerState.hour,
-                            timePickerState.minute,
+                            selectedHour,
+                            selectedMinute,
                             0
                         )
                         set(Calendar.MILLISECOND, 0)
@@ -761,10 +755,14 @@ private fun AddWeightDialog(
     )
 
     if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = selectedDateUtcMs)
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text("OK") }
+                TextButton(onClick = {
+                    selectedDateUtcMs = datePickerState.selectedDateMillis ?: selectedDateUtcMs
+                    showDatePicker = false
+                }) { Text("OK") }
             },
             dismissButton = {
                 TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
@@ -775,12 +773,21 @@ private fun AddWeightDialog(
     }
 
     if (showTimePicker) {
+        val timePickerState = rememberTimePickerState(
+            initialHour = selectedHour,
+            initialMinute = selectedMinute,
+            is24Hour = true
+        )
         AlertDialog(
             onDismissRequest = { showTimePicker = false },
             title = { Text("Select time") },
             text = { TimePicker(state = timePickerState) },
             confirmButton = {
-                TextButton(onClick = { showTimePicker = false }) { Text("OK") }
+                TextButton(onClick = {
+                    selectedHour = timePickerState.hour
+                    selectedMinute = timePickerState.minute
+                    showTimePicker = false
+                }) { Text("OK") }
             },
             dismissButton = {
                 TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }

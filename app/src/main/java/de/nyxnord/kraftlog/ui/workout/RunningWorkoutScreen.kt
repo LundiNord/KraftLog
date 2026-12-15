@@ -9,9 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -45,6 +43,7 @@ import de.nyxnord.kraftlog.data.local.entity.SessionType
 import de.nyxnord.kraftlog.data.local.entity.WorkoutSession
 import de.nyxnord.kraftlog.data.repository.AlternativeWorkoutRepository
 import de.nyxnord.kraftlog.data.repository.WorkoutRepository
+import de.nyxnord.kraftlog.ui.common.Format
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,7 +51,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 
 data class RunningUiState(
     val sessionId: Long = 0,
@@ -88,12 +86,14 @@ class RunningWorkoutViewModel(
 
     init {
         viewModelScope.launch {
-            val startMs = System.currentTimeMillis()
-            val sessionId = workoutRepo.insertSession(
-                WorkoutSession(name = "Running", sessionType = SessionType.RUNNING.name)
-            )
-            sessionStartMs = startMs
-            _uiState.update { it.copy(sessionId = sessionId, isLoading = false) }
+            // Resume a run left by the back button or a killed process instead of starting
+            // another one: every abandoned run used to stay unfinished in the database forever.
+            // A run stores nothing before it is finished, so a stale one is just dropped.
+            val session = workoutRepo.resumableSession(SessionType.RUNNING.name) { false }
+                ?: WorkoutSession(name = "Running", sessionType = SessionType.RUNNING.name)
+                    .let { it.copy(id = workoutRepo.insertSession(it)) }
+            sessionStartMs = session.startedAt
+            _uiState.update { it.copy(sessionId = session.id, isLoading = false) }
             timerJob = launch {
                 while (true) {
                     delay(1_000)
@@ -121,6 +121,7 @@ class RunningWorkoutViewModel(
 
     fun finishRun() {
         val state = _uiState.value
+        if (state.isLoading) return
         val distKm = state.distanceKm.toFloatOrNull() ?: 0f
         val durationSecs = state.manualDurationSeconds() ?: state.elapsedSeconds
         timerJob?.cancel()
@@ -134,6 +135,7 @@ class RunningWorkoutViewModel(
     }
 
     fun discardRun() {
+        if (_uiState.value.isLoading) return
         timerJob?.cancel()
         viewModelScope.launch {
             workoutRepo.deleteSessionById(_uiState.value.sessionId)
@@ -168,15 +170,7 @@ fun RunningWorkoutScreen(
     LaunchedEffect(state.isDiscarded) { if (state.isDiscarded) onDiscarded() }
 
     // Effective duration: manual override if any field filled, else auto-timer
-    val effectiveSecs: Long = run {
-        val h = state.manualHours.toLongOrNull()
-        val m = state.manualMinutes.toLongOrNull()
-        val s = state.manualSeconds.toLongOrNull()
-        if (h != null || m != null || s != null)
-            (h ?: 0) * 3600 + (m ?: 0) * 60 + (s ?: 0)
-        else
-            state.elapsedSeconds
-    }
+    val effectiveSecs: Long = state.manualDurationSeconds() ?: state.elapsedSeconds
 
     Scaffold(
         topBar = {
@@ -185,7 +179,7 @@ fun RunningWorkoutScreen(
                     Column {
                         Text("Running")
                         Text(
-                            formatElapsed(state.elapsedSeconds),
+                            Format.clock(state.elapsedSeconds),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -215,7 +209,7 @@ fun RunningWorkoutScreen(
                     // Distance input
                     OutlinedTextField(
                         value = state.distanceKm,
-                        onValueChange = { vm.setDistance(it) },
+                        onValueChange = { vm.setDistance(Format.decimalInput(it)) },
                         label = { Text("Distance") },
                         suffix = { Text("km") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -236,7 +230,7 @@ fun RunningWorkoutScreen(
                         ) {
                             OutlinedTextField(
                                 value = state.manualHours,
-                                onValueChange = { vm.setManualHours(it) },
+                                onValueChange = { vm.setManualHours(Format.digitsInput(it)) },
                                 label = { Text("h") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f),
@@ -244,7 +238,7 @@ fun RunningWorkoutScreen(
                             )
                             OutlinedTextField(
                                 value = state.manualMinutes,
-                                onValueChange = { vm.setManualMinutes(it) },
+                                onValueChange = { vm.setManualMinutes(Format.digitsInput(it)) },
                                 label = { Text("min") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f),
@@ -252,7 +246,7 @@ fun RunningWorkoutScreen(
                             )
                             OutlinedTextField(
                                 value = state.manualSeconds,
-                                onValueChange = { vm.setManualSeconds(it) },
+                                onValueChange = { vm.setManualSeconds(Format.digitsInput(it)) },
                                 label = { Text("sec") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 modifier = Modifier.weight(1f),
@@ -269,7 +263,7 @@ fun RunningWorkoutScreen(
                     }
 
                     // Live pace
-                    val pace = paceText(state.distanceKm.toFloatOrNull(), effectiveSecs)
+                    val pace = Format.pace(state.distanceKm.toFloatOrNull(), effectiveSecs)
                     if (pace != null) {
                         Text(
                             "Pace: $pace /km",
@@ -304,12 +298,4 @@ fun RunningWorkoutScreen(
             }
         )
     }
-}
-
-private fun paceText(distanceKm: Float?, elapsedSeconds: Long): String? {
-    if (distanceKm == null || distanceKm <= 0f || elapsedSeconds <= 0) return null
-    val paceSeconds = (elapsedSeconds / distanceKm).roundToInt()
-    val m = paceSeconds / 60
-    val s = paceSeconds % 60
-    return "%d:%02d".format(m, s)
 }

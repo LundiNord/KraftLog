@@ -49,6 +49,7 @@ import de.nyxnord.kraftlog.data.local.entity.SessionType
 import de.nyxnord.kraftlog.data.local.entity.WorkoutSession
 import de.nyxnord.kraftlog.data.repository.AlternativeWorkoutRepository
 import de.nyxnord.kraftlog.data.repository.WorkoutRepository
+import de.nyxnord.kraftlog.ui.common.Format
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -79,12 +80,17 @@ class BoulderingWorkoutViewModel(
 
     init {
         viewModelScope.launch {
-            val startMs = System.currentTimeMillis()
-            val sessionId = workoutRepo.insertSession(
-                WorkoutSession(name = "Bouldering", sessionType = SessionType.BOULDERING.name)
-            )
-            sessionStartMs = startMs
-            _uiState.update { it.copy(sessionId = sessionId, isLoading = false) }
+            // Resume a session left by the back button or a killed process (with the routes
+            // already logged) instead of leaving it unfinished in the database forever.
+            val existing = workoutRepo.resumableSession(SessionType.BOULDERING.name) {
+                altRepo.getBoulderingRoutesSync(it.id).isNotEmpty()
+            }
+            val session = existing
+                ?: WorkoutSession(name = "Bouldering", sessionType = SessionType.BOULDERING.name)
+                    .let { it.copy(id = workoutRepo.insertSession(it)) }
+            val routes = if (existing != null) altRepo.getBoulderingRoutesSync(session.id) else emptyList()
+            sessionStartMs = session.startedAt
+            _uiState.update { it.copy(sessionId = session.id, routes = routes, isLoading = false) }
             timerJob = launch {
                 while (true) {
                     delay(1_000)
@@ -95,6 +101,7 @@ class BoulderingWorkoutViewModel(
     }
 
     fun logRoute(description: String, isCompleted: Boolean) {
+        if (_uiState.value.isLoading) return
         val sessionId = _uiState.value.sessionId
         viewModelScope.launch {
             val id = altRepo.insertBoulderingRoute(
@@ -113,6 +120,7 @@ class BoulderingWorkoutViewModel(
     }
 
     fun finishSession() {
+        if (_uiState.value.isLoading) return
         timerJob?.cancel()
         viewModelScope.launch {
             workoutRepo.finishSession(_uiState.value.sessionId)
@@ -121,6 +129,7 @@ class BoulderingWorkoutViewModel(
     }
 
     fun discardSession() {
+        if (_uiState.value.isLoading) return
         timerJob?.cancel()
         viewModelScope.launch {
             workoutRepo.deleteSessionById(_uiState.value.sessionId)
@@ -162,7 +171,7 @@ fun BoulderingWorkoutScreen(
                     Column {
                         Text("Bouldering")
                         Text(
-                            formatElapsed(state.elapsedSeconds),
+                            Format.clock(state.elapsedSeconds),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

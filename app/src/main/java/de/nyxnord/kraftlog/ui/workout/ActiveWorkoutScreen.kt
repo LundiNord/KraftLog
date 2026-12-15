@@ -1,6 +1,5 @@
 package de.nyxnord.kraftlog.ui.workout
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -28,7 +26,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -46,7 +43,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,7 +51,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.nyxnord.kraftlog.KraftLogApplication
 import de.nyxnord.kraftlog.data.local.entity.WorkoutSet
-import de.nyxnord.kraftlog.ui.exercises.ExercisesViewModel
+import de.nyxnord.kraftlog.ui.common.Format
+import de.nyxnord.kraftlog.ui.exercises.ExercisePickerDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -70,9 +67,7 @@ fun ActiveWorkoutScreen(
         factory = ActiveWorkoutViewModel.factory(
             routineId,
             app.routineRepository,
-            app.workoutRepository,
-            app.exerciseRepository,
-            app
+            app.workoutRepository
         )
     )
     val state by vm.uiState.collectAsState()
@@ -96,7 +91,7 @@ fun ActiveWorkoutScreen(
                     Column {
                         Text(state.sessionName)
                         Text(
-                            formatElapsed(state.elapsedSeconds),
+                            Format.clock(state.elapsedSeconds),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -172,7 +167,7 @@ fun ActiveWorkoutScreen(
             shadowElevation = 4.dp
         ) {
             Text(
-                "Rest  ${formatElapsed(state.restTimerSeconds!!.toLong())}",
+                "Rest  ${Format.clock(state.restTimerSeconds!!.toLong())}",
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 style = MaterialTheme.typography.labelLarge
             )
@@ -195,11 +190,32 @@ fun ActiveWorkoutScreen(
         )
     }
 
+    state.conflict?.let { conflict ->
+        AlertDialog(
+            onDismissRequest = { vm.cancelConflict() },
+            title = { Text("Unfinished workout") },
+            text = {
+                Text(
+                    "\"${conflict.unfinishedName}\" is still in progress. Resume it, or discard it " +
+                        "and start \"${conflict.requestedName}\"?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.resumeUnfinished() }) { Text("Resume") }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.discardUnfinishedAndStart() }) { Text("Discard and start new") }
+            }
+        )
+    }
+
     if (showExercisePicker) {
         ExercisePickerDialog(
             app = app,
-            onPicked = { exerciseId, exerciseName ->
-                vm.addExercise(exerciseId, exerciseName)
+            title = "Add Exercise",
+            excludeIds = state.exercises.map { it.exerciseId }.toSet(),
+            onPicked = { exercise ->
+                vm.addExercise(exercise.id, exercise.name)
                 showExercisePicker = false
             },
             onDismiss = { showExercisePicker = false }
@@ -220,7 +236,7 @@ fun ActiveWorkoutScreen(
             ) {
                 Text("Rest", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    formatElapsed(state.restTimerSeconds!!.toLong()),
+                    Format.clock(state.restTimerSeconds!!.toLong()),
                     style = MaterialTheme.typography.displayLarge
                 )
                 OutlinedButton(onClick = { vm.dismissRestTimer() }) {
@@ -229,59 +245,6 @@ fun ActiveWorkoutScreen(
             }
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ExercisePickerDialog(
-    app: KraftLogApplication,
-    onPicked: (Long, String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val vm: ExercisesViewModel = viewModel(
-        factory = ExercisesViewModel.factory(app.exerciseRepository, app.workoutRepository)
-    )
-    val exercises by vm.exercises.collectAsState()
-    var query by rememberSaveable { mutableStateOf("") }
-
-    LaunchedEffect(query) { vm.searchQuery.value = query }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Add Exercise") },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Search…") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                Spacer(Modifier.height(8.dp))
-                LazyColumn {
-                    items(exercises, key = { it.id }) { exercise ->
-                        ListItem(
-                            headlineContent = { Text(exercise.name) },
-                            supportingContent = {
-                                Text(exercise.primaryMuscles.joinToString(", ") {
-                                    it.name.lowercase().replaceFirstChar { c -> c.uppercase() }
-                                })
-                            },
-                            modifier = Modifier.clickable {
-                                onPicked(exercise.id, exercise.name)
-                            }
-                        )
-                        HorizontalDivider()
-                    }
-                }
-            }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
 }
 
 @Composable
@@ -377,9 +340,7 @@ private fun ExerciseWorkoutCard(
 
 @Composable
 private fun PreviousSetRow(set: WorkoutSet) {
-    val weightText = if (set.isBodyweight) "BW"
-    else if (set.weightKg == set.weightKg.toLong().toFloat()) set.weightKg.toLong().toString()
-    else set.weightKg.toString()
+    val weightText = if (set.isBodyweight) "BW" else Format.weight(set.weightKg)
 
     Row(
         modifier = Modifier
@@ -432,19 +393,7 @@ private fun SetInputRow(
         )
         OutlinedTextField(
             value = set.weight,
-            onValueChange = { input ->
-                val normalized = input.replace(',', '.')
-                val filtered = buildString {
-                    var hasDot = false
-                    for (c in normalized) {
-                        when {
-                            c.isDigit() -> append(c)
-                            c == '.' && !hasDot -> { append(c); hasDot = true }
-                        }
-                    }
-                }
-                onWeightChange(filtered)
-            },
+            onValueChange = { onWeightChange(Format.decimalInput(it)) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.weight(1f),
             singleLine = true,
@@ -452,7 +401,7 @@ private fun SetInputRow(
         )
         OutlinedTextField(
             value = set.reps,
-            onValueChange = { input -> onRepsChange(input.filter { it.isDigit() }) },
+            onValueChange = { onRepsChange(Format.digitsInput(it)) },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f),
             singleLine = true,
@@ -470,11 +419,4 @@ private fun SetInputRow(
             )
         }
     }
-}
-
-fun formatElapsed(seconds: Long): String {
-    val h = seconds / 3600
-    val m = (seconds % 3600) / 60
-    val s = seconds % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }

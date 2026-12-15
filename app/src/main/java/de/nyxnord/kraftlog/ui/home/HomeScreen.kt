@@ -41,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.nyxnord.kraftlog.KraftLogApplication
+import de.nyxnord.kraftlog.data.local.entity.SessionType
 import de.nyxnord.kraftlog.data.local.relation.RoutineWithExerciseDetails
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -159,27 +160,33 @@ fun HomeScreen(
                 }
             }
 
-            // Active session banner (STRENGTH only — others start fresh)
-            state.activeSession?.let { active ->
-                item {
-                    Card(
+            // Unfinished sessions can be resumed from here, whatever their type.
+            items(state.activeSessions, key = { "active_${it.id}" }) { active ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            when (active.sessionType) {
+                                SessionType.RUNNING.name -> onStartRunning()
+                                SessionType.BOULDERING.name -> onStartBouldering()
+                                else -> onStartWorkout(active.routineId ?: -1L)
+                            }
+                        },
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer
+                    )
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onStartWorkout(active.routineId ?: -1L) },
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.primaryContainer
-                        )
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            modifier = Modifier.padding(16.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column {
-                                Text("Active Workout", style = MaterialTheme.typography.labelMedium)
-                                Text(active.name, style = MaterialTheme.typography.titleMedium)
-                            }
-                            Icon(Icons.Default.PlayArrow, contentDescription = "Resume")
+                        Column {
+                            Text("Active Workout", style = MaterialTheme.typography.labelMedium)
+                            Text(active.name, style = MaterialTheme.typography.titleMedium)
                         }
+                        Icon(Icons.Default.PlayArrow, contentDescription = "Resume")
                     }
                 }
             }

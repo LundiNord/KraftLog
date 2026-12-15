@@ -46,6 +46,7 @@ import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -60,6 +61,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import de.nyxnord.kraftlog.KraftLogApplication
+import de.nyxnord.kraftlog.ui.common.Format
 import de.nyxnord.kraftlog.data.local.entity.BoulderingRoute
 import de.nyxnord.kraftlog.data.local.entity.SessionType
 import de.nyxnord.kraftlog.data.local.entity.WorkoutSession
@@ -69,7 +71,6 @@ import kotlin.math.roundToInt
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -178,7 +179,7 @@ fun HistoryScreen(
                     enabled = reminderEnabled,
                     intervalDays = reminderIntervalDays,
                     onEnabledChange = { vm.setReminderEnabled(context, it) },
-                    onIntervalChange = { vm.setReminderIntervalDays(context, it) }
+                    onIntervalChange = { vm.setReminderIntervalDays(it) }
                 )
             }
 
@@ -291,6 +292,8 @@ private fun ReminderSettingsCard(
 
             if (enabled) {
                 Spacer(Modifier.height(12.dp))
+                // Follow the thumb locally; save once on release instead of on every drag tick.
+                var dragDays by remember(intervalDays) { mutableIntStateOf(intervalDays) }
                 Row(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -300,14 +303,15 @@ private fun ReminderSettingsCard(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "$intervalDays day${if (intervalDays == 1) "" else "s"}",
+                        "$dragDays day${if (dragDays == 1) "" else "s"}",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
                 Slider(
-                    value = intervalDays.toFloat(),
-                    onValueChange = { onIntervalChange(it.toInt()) },
+                    value = dragDays.toFloat(),
+                    onValueChange = { dragDays = it.roundToInt() },
+                    onValueChangeFinished = { if (dragDays != intervalDays) onIntervalChange(dragDays) },
                     valueRange = 1f..14f,
                     steps = 12
                 )
@@ -370,7 +374,7 @@ private fun SessionCard(session: WorkoutSession, onClick: () -> Unit) {
                 session.finishedAt?.let { finished ->
                     val duration = finished - session.startedAt
                     Text(
-                        formatDuration(duration),
+                        Format.duration(duration),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -502,7 +506,7 @@ fun SessionDetailScreen(
                     )
                     session.finishedAt?.let { finished ->
                         Text(
-                            formatDuration(finished - session.startedAt),
+                            Format.duration(finished - session.startedAt),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -521,8 +525,8 @@ fun SessionDetailScreen(
                             ) {
                                 if (entry != null) {
                                     DetailStatRow("Distance", "%.2f km".format(entry.distanceKm))
-                                    DetailStatRow("Duration", formatElapsedFromSeconds(entry.durationSeconds))
-                                    val pace = runningPaceText(entry.distanceKm, entry.durationSeconds)
+                                    DetailStatRow("Duration", Format.clock(entry.durationSeconds))
+                                    val pace = Format.pace(entry.distanceKm, entry.durationSeconds)
                                     if (pace != null) DetailStatRow("Pace", "$pace /km")
                                 } else {
                                     Text("No data recorded.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -629,7 +633,7 @@ private fun SetDetailRow(set: WorkoutSet) {
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(
             if (set.isBodyweight) "${set.reps} reps"
-            else "${set.weightKg} kg × ${set.reps}",
+            else "${Format.weight(set.weightKg)} kg × ${set.reps}",
             style = MaterialTheme.typography.bodyMedium
         )
         val vol = set.weightKg * set.reps
@@ -682,24 +686,4 @@ private fun BoulderingRouteRow(route: BoulderingRoute) {
                     else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
-}
-
-private fun formatDuration(millis: Long): String {
-    val minutes = TimeUnit.MILLISECONDS.toMinutes(millis)
-    return if (minutes < 60) "${minutes}m" else "%dh %dm".format(minutes / 60, minutes % 60)
-}
-
-private fun formatElapsedFromSeconds(seconds: Long): String {
-    val h = seconds / 3600
-    val m = (seconds % 3600) / 60
-    val s = seconds % 60
-    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
-}
-
-private fun runningPaceText(distanceKm: Float, durationSeconds: Long): String? {
-    if (distanceKm <= 0f || durationSeconds <= 0) return null
-    val paceSeconds = (durationSeconds / distanceKm).roundToInt()
-    val m = paceSeconds / 60
-    val s = paceSeconds % 60
-    return "%d:%02d".format(m, s)
 }

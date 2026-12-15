@@ -15,9 +15,6 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface RoutineDao {
 
-    @Query("SELECT * FROM routines ORDER BY lastUsedAt DESC, createdAt DESC")
-    fun getAllRoutines(): Flow<List<Routine>>
-
     @Query("SELECT * FROM routines WHERE id = :id")
     suspend fun getRoutineById(id: Long): Routine?
 
@@ -46,9 +43,6 @@ interface RoutineDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRoutineExercises(routineExercises: List<RoutineExercise>)
-
-    @Delete
-    suspend fun deleteRoutineExercise(routineExercise: RoutineExercise)
 
     @Query("DELETE FROM routine_exercises WHERE routineId = :routineId")
     suspend fun deleteAllExercisesFromRoutine(routineId: Long)

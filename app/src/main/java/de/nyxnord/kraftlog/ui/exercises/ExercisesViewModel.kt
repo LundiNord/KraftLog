@@ -6,14 +6,13 @@ import androidx.lifecycle.viewModelScope
 import de.nyxnord.kraftlog.data.local.entity.Exercise
 import de.nyxnord.kraftlog.data.local.entity.ExerciseCategory
 import de.nyxnord.kraftlog.data.local.entity.MuscleGroup
+import de.nyxnord.kraftlog.data.local.entity.WorkoutSet
 import de.nyxnord.kraftlog.data.repository.ExerciseRepository
 import de.nyxnord.kraftlog.data.repository.WorkoutRepository
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -28,11 +27,10 @@ data class ExerciseRecords(
 
 data class ExerciseDetailUiState(
     val exercise: Exercise? = null,
-    val recentSets: List<de.nyxnord.kraftlog.data.local.entity.WorkoutSet> = emptyList(),
+    val recentSets: List<WorkoutSet> = emptyList(),
     val records: ExerciseRecords? = null
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class ExercisesViewModel(
     private val exerciseRepo: ExerciseRepository,
     private val workoutRepo: WorkoutRepository
@@ -41,17 +39,15 @@ class ExercisesViewModel(
     val searchQuery = MutableStateFlow("")
     val categoryFilter = MutableStateFlow<ExerciseCategory?>(null)
 
+    // Search and category apply together: a search used to ignore the selected category chip.
     val exercises: StateFlow<List<Exercise>> = combine(
-        searchQuery, categoryFilter
-    ) { query, category -> Pair(query, category) }
-        .flatMapLatest { (query, category) ->
-            when {
-                query.isNotBlank() -> exerciseRepo.searchExercises(query)
-                category != null -> exerciseRepo.getExercisesByCategory(category)
-                else -> exerciseRepo.getAllExercises()
-            }
+        exerciseRepo.getAllExercises(), searchQuery, categoryFilter
+    ) { all, query, category ->
+        all.filter { exercise ->
+            (category == null || exercise.category == category) &&
+                (query.isBlank() || exercise.name.contains(query.trim(), ignoreCase = true))
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun getDetailState(exerciseId: Long): StateFlow<ExerciseDetailUiState> =
         combine(

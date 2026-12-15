@@ -38,6 +38,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.nyxnord.kraftlog.KraftLogApplication
+import de.nyxnord.kraftlog.ui.common.Format
 import de.nyxnord.kraftlog.data.local.entity.BoulderingRoute
 import de.nyxnord.kraftlog.data.local.entity.Exercise
 import de.nyxnord.kraftlog.data.local.entity.RunningEntry
@@ -59,7 +60,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.math.roundToInt
 
 class WorkoutSummaryViewModel(
     workoutRepo: WorkoutRepository,
@@ -188,13 +188,13 @@ fun WorkoutSummaryScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                session?.finishedAt?.let { finished ->
-                                    SummaryStatCard(
-                                        label = "Duration",
-                                        value = formatSummaryDuration(finished - session.startedAt),
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
+                                // The run's recorded duration (manual entry or timer), the
+                                // same one the pace is computed from, not the wall-clock span.
+                                SummaryStatCard(
+                                    label = "Duration",
+                                    value = entry?.let { Format.clock(it.durationSeconds) } ?: "—",
+                                    modifier = Modifier.weight(1f)
+                                )
                                 SummaryStatCard(
                                     label = "Distance",
                                     value = if (entry != null) "%.2f km".format(entry.distanceKm) else "—",
@@ -202,7 +202,7 @@ fun WorkoutSummaryScreen(
                                 )
                                 SummaryStatCard(
                                     label = "Pace",
-                                    value = if (entry != null) summaryPaceText(entry.distanceKm, entry.durationSeconds) ?: "—" else "—",
+                                    value = entry?.let { Format.pace(it.distanceKm, it.durationSeconds) }?.let { "$it /km" } ?: "—",
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -220,7 +220,7 @@ fun WorkoutSummaryScreen(
                                 session?.finishedAt?.let { finished ->
                                     SummaryStatCard(
                                         label = "Duration",
-                                        value = formatSummaryDuration(finished - session.startedAt),
+                                        value = Format.duration(finished - session.startedAt),
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -284,7 +284,7 @@ fun WorkoutSummaryScreen(
                                 session?.finishedAt?.let { finished ->
                                     SummaryStatCard(
                                         label = "Duration",
-                                        value = formatSummaryDuration(finished - session.startedAt),
+                                        value = Format.duration(finished - session.startedAt),
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -405,7 +405,7 @@ private fun SummarySetRow(set: WorkoutSet) {
         )
         Text(
             if (set.isBodyweight) "${set.reps} reps"
-            else "${set.weightKg.let { if (it == it.toLong().toFloat()) it.toLong().toString() else it.toString() }} kg × ${set.reps}",
+            else "${Format.weight(set.weightKg)} kg × ${set.reps}",
             style = MaterialTheme.typography.bodyMedium
         )
         val vol = set.weightKg * set.reps
@@ -415,17 +415,4 @@ private fun SummarySetRow(set: WorkoutSet) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
-}
-
-private fun formatSummaryDuration(millis: Long): String {
-    val minutes = TimeUnit.MILLISECONDS.toMinutes(millis)
-    return if (minutes < 60) "${minutes}m" else "%dh %dm".format(minutes / 60, minutes % 60)
-}
-
-private fun summaryPaceText(distanceKm: Float, durationSeconds: Long): String? {
-    if (distanceKm <= 0f || durationSeconds <= 0) return null
-    val paceSeconds = (durationSeconds / distanceKm).roundToInt()
-    val m = paceSeconds / 60
-    val s = paceSeconds % 60
-    return "%d:%02d /km".format(m, s)
 }

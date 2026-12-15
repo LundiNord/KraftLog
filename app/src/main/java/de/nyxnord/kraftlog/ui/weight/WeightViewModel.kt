@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.util.Calendar
+import kotlin.math.abs
 
 class WeightViewModel(private val repo: BodyWeightRepository) : ViewModel() {
 
@@ -41,11 +41,17 @@ class WeightViewModel(private val repo: BodyWeightRepository) : ViewModel() {
     }
 }
 
-fun todayStartMs(): Long {
-    val cal = Calendar.getInstance()
-    cal.set(Calendar.HOUR_OF_DAY, 0)
-    cal.set(Calendar.MINUTE, 0)
-    cal.set(Calendar.SECOND, 0)
-    cal.set(Calendar.MILLISECOND, 0)
-    return cal.timeInMillis
+/**
+ * Weight change of the newest entry against the entry closest to [periodMs] before [now].
+ * Only an entry within half a period of that point counts: with nothing near it (say the
+ * only other entry is a year old) the "7 days" card used to show the whole year's change.
+ * [entries] must be sorted newest first. Returns null when no entry qualifies.
+ */
+internal fun weightChangeOver(entries: List<BodyWeightEntry>, now: Long, periodMs: Long): Float? {
+    val latest = entries.firstOrNull() ?: return null
+    val target = now - periodMs
+    return entries.drop(1)
+        .filter { abs(it.date - target) <= periodMs / 2 }
+        .minByOrNull { abs(it.date - target) }
+        ?.let { latest.weightKg - it.weightKg }
 }
