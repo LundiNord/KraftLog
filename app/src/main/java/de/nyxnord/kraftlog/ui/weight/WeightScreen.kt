@@ -281,12 +281,7 @@ private fun WeightContent(
 
     var chartRange by remember { mutableStateOf(ChartRange.ALL) }
     val chartEntries = remember(chronological, chartRange) {
-        val days = chartRange.days
-        if (days == null) chronological
-        else {
-            val cutoff = now - days * 24L * 3600 * 1000
-            chronological.filter { it.date >= cutoff }
-        }
+        entriesInRange(chronological, now, chartRange.days)
     }
 
     LazyColumn(modifier = modifier.fillMaxSize()) {
@@ -663,12 +658,22 @@ private fun WeightChart(entries: List<BodyWeightEntry>) {
     }
 }
 
-private enum class ChartRange(val label: String, val days: Int?) {
+internal enum class ChartRange(val label: String, val days: Int?) {
     MONTH("1M", 30),
     QUARTER("3M", 91),
     HALF_YEAR("6M", 182),
     YEAR("1Y", 365),
     ALL("All", null)
+}
+
+/**
+ * Returns the entries dated within the last [days] days before [now], keeping their order.
+ * A null [days] means no limit: every entry is returned.
+ */
+internal fun entriesInRange(entries: List<BodyWeightEntry>, now: Long, days: Int?): List<BodyWeightEntry> {
+    if (days == null) return entries
+    val cutoff = now - days * 24L * 3600 * 1000
+    return entries.filter { it.date >= cutoff }
 }
 
 private val ChartLeftPad = 44.dp
