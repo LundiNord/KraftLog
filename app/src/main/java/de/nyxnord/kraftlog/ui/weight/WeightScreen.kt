@@ -34,6 +34,7 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -278,8 +279,15 @@ private fun WeightContent(
     val change7d = remember(entries) { weightChangeOver(entries, now, ms7d) }
     val change30d = remember(entries) { weightChangeOver(entries, now, ms30d) }
 
-    // Limit chart to last 60 entries for readability
-    val chartEntries = if (chronological.size > 60) chronological.takeLast(60) else chronological
+    var chartRange by remember { mutableStateOf(ChartRange.ALL) }
+    val chartEntries = remember(chronological, chartRange) {
+        val days = chartRange.days
+        if (days == null) chronological
+        else {
+            val cutoff = now - days * 24L * 3600 * 1000
+            chronological.filter { it.date >= cutoff }
+        }
+    }
 
     LazyColumn(modifier = modifier.fillMaxSize()) {
 
@@ -343,15 +351,38 @@ private fun WeightContent(
         }
 
         // ── Chart ─────────────────────────────────────────────────────────────
-        if (chartEntries.size >= 2) {
+        if (chronological.size >= 2) {
             item {
                 Text(
-                    "Trend" + if (entries.size > 60) " (last 60 entries)" else "",
+                    "Trend",
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ChartRange.entries.forEach { range ->
+                        FilterChip(
+                            selected = chartRange == range,
+                            onClick = { chartRange = range },
+                            label = { Text(range.label) }
+                        )
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
-                WeightChart(entries = chartEntries)
+                if (chartEntries.size >= 2) {
+                    WeightChart(entries = chartEntries)
+                } else {
+                    Text(
+                        "Not enough entries in this period",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
             }
         }
@@ -630,6 +661,14 @@ private fun WeightChart(entries: List<BodyWeightEntry>) {
             )
         }
     }
+}
+
+private enum class ChartRange(val label: String, val days: Int?) {
+    MONTH("1M", 30),
+    QUARTER("3M", 91),
+    HALF_YEAR("6M", 182),
+    YEAR("1Y", 365),
+    ALL("All", null)
 }
 
 private val ChartLeftPad = 44.dp
