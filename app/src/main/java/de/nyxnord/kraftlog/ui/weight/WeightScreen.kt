@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -34,6 +36,7 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -56,6 +59,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -278,8 +282,10 @@ private fun WeightContent(
     val change7d = remember(entries) { weightChangeOver(entries, now, ms7d) }
     val change30d = remember(entries) { weightChangeOver(entries, now, ms30d) }
 
-    // Limit chart to last 60 entries for readability
-    val chartEntries = if (chronological.size > 60) chronological.takeLast(60) else chronological
+    var chartRange by rememberSaveable { mutableStateOf(ChartRange.ALL) }
+    val chartEntries = remember(chronological, chartRange) {
+        entriesInRange(chronological, now, chartRange.days)
+    }
 
     LazyColumn(modifier = modifier.fillMaxSize()) {
 
@@ -343,15 +349,39 @@ private fun WeightContent(
         }
 
         // ── Chart ─────────────────────────────────────────────────────────────
-        if (chartEntries.size >= 2) {
+        if (chronological.size >= 2) {
             item {
                 Text(
-                    "Trend" + if (entries.size > 60) " (last 60 entries)" else "",
+                    "Trend",
                     style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ChartRange.entries.forEach { range ->
+                        FilterChip(
+                            selected = chartRange == range,
+                            onClick = { chartRange = range },
+                            label = { Text(range.label) }
+                        )
+                    }
+                }
                 Spacer(Modifier.height(4.dp))
-                WeightChart(entries = chartEntries)
+                if (chartEntries.size >= 2) {
+                    WeightChart(entries = chartEntries)
+                } else {
+                    Text(
+                        "Not enough entries in this period",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 24.dp)
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
             }
         }
@@ -630,6 +660,24 @@ private fun WeightChart(entries: List<BodyWeightEntry>) {
             )
         }
     }
+}
+
+internal enum class ChartRange(val label: String, val days: Int?) {
+    MONTH("1M", 30),
+    QUARTER("3M", 91),
+    HALF_YEAR("6M", 182),
+    YEAR("1Y", 365),
+    ALL("All", null)
+}
+
+/**
+ * Returns the entries dated within the last [days] days before [now], keeping their order.
+ * A null [days] means no limit: every entry is returned.
+ */
+internal fun entriesInRange(entries: List<BodyWeightEntry>, now: Long, days: Int?): List<BodyWeightEntry> {
+    if (days == null) return entries
+    val cutoff = now - days * 24L * 3600 * 1000
+    return entries.filter { it.date >= cutoff }
 }
 
 private val ChartLeftPad = 44.dp
